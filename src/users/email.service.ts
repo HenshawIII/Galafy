@@ -867,6 +867,33 @@ If you did not expect this invitation, please ignore this email.`,
     }
   }
 
+  async sendReferralRewardEmail(
+    email: string,
+    userData: {
+      firstName?: string | null;
+      amountLabel: string;
+      campaignName: string;
+    },
+  ): Promise<void> {
+    const userName =
+      userData.firstName?.trim() ||
+      'there';
+    const msg = {
+      to: email,
+      from: getEmailFrom(),
+      subject: 'You earned a referral reward',
+      text: `Hi ${userName}, you earned ${userData.amountLabel} from the ${userData.campaignName} referral campaign.\n\n${formatEmailSupportFooterText()}`,
+      html: `<p>Hi ${userName},</p><p>You earned <strong>${userData.amountLabel}</strong> from the <strong>${userData.campaignName}</strong> referral campaign.</p><p>${formatEmailSupportFooterText()}</p>`,
+    };
+    try {
+      await sgMail.send(msg);
+      this.logger.log(`Referral reward email sent to ${email}`);
+    } catch (error: any) {
+      this.logger.error(`Error sending referral reward email to ${email}:`, error.message);
+      throw new Error(`Failed to send referral reward email: ${error.message}`);
+    }
+  }
+
   async sendTier3ApprovedEmail(
     email: string,
     userData: {

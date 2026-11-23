@@ -12,6 +12,7 @@ import { TierLimitService } from '../common/services/tier-limit.service.js';
 import { AdminNotificationService } from '../admin/admin-notification.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { MixpanelService } from '../analytics/mixpanel.service.js';
+import { ReferralsService } from '../referrals/referrals.service.js';
 
 function mockFn<T extends (...args: unknown[]) => unknown>(impl?: T) {
   const fn = (...args: Parameters<T>) => {
@@ -55,6 +56,7 @@ describe('UsersService login lockout', () => {
         { provide: AdminNotificationService, useValue: {} },
         { provide: NotificationsService, useValue: { registerDevice: mockFn() } },
         { provide: MixpanelService, useValue: { track: mockFn(), identify: mockFn(), setOnce: mockFn() } },
+        { provide: ReferralsService, useValue: {} },
       ],
     }).compile();
 

@@ -235,6 +235,11 @@ export class ProviderCallbackService {
     );
 
     if (tier1AccountStatus === 'FAILED' && previousAccountStatus !== 'FAILED') {
+      if (customer.tier === KycTier.Tier_2 || customer.tier === KycTier.Tier_3) {
+        this.logger.error(
+          `Account creation callback FAILED for higher-tier customer=${customer.id} tier=${customer.tier}; clearing BVN pending fields only (NIN/address retained)`,
+        );
+      }
       this.mixpanel.track(customer.userId, MixpanelEvent.KycFailed, {
         tier: 1,
         reason: 'account_creation_failed',
@@ -250,7 +255,7 @@ export class ProviderCallbackService {
       });
     }
 
-    // Create/update wallet only when tier1 is successful.
+    // Create/update wallet only when account provisioning succeeded.
     if (tier1AccountStatus !== 'COMPLETED') return { received: true };
 
     await this.databaseService.bvnVerification.upsert({
@@ -259,11 +264,12 @@ export class ProviderCallbackService {
       update: {},
     });
 
-    // If Tier1 didn't succeed for the customer, avoid creating a wallet.
-    // (Wallet creation is logically downstream of successful Tier1.)
-    if (customer.tier !== KycTier.Tier_1) {
+    // Combined KYC lands on Tier_3 before NUBAN arrives; allow Tier_1/2/3 wallet provisioning.
+    // Do not overwrite customer.tier / tier3UpgradeStatus here.
+    const walletEligibleTiers = new Set<string>([KycTier.Tier_1, KycTier.Tier_2, KycTier.Tier_3]);
+    if (!walletEligibleTiers.has(customer.tier)) {
       this.logger.warn(
-        `Account creation callback: customer tier is not Tier_1 (customer=${customer.id}, tier=${customer.tier}). Skipping wallet creation.`,
+        `Account creation callback: customer tier is not wallet-eligible (customer=${customer.id}, tier=${customer.tier}). Skipping wallet creation.`,
       );
       return { received: true };
     }

@@ -35,6 +35,7 @@ import { SprayTransferLookupService } from '../provider-notification/spray-trans
 import { MixpanelService } from '../../analytics/mixpanel.service.js';
 import { MixpanelEvent } from '../../analytics/mixpanel.events.js';
 import { toAmountNumber } from '../../analytics/mixpanel.amount.js';
+import { ReferralQualificationService } from '../../referrals/referral-qualification.service.js';
 
 const DEFAULT_PROVIDER_BANK_CODE = '035';
 const DEFAULT_PROVIDER_BANK_NAME = 'WEMA BANK';
@@ -77,6 +78,8 @@ export class InflowCreditService {
     private readonly adminNotificationService: AdminNotificationService,
     private readonly sprayTransferLookup: SprayTransferLookupService,
     private readonly mixpanel: MixpanelService,
+    @Inject(forwardRef(() => ReferralQualificationService))
+    private readonly referralQualificationService: ReferralQualificationService,
   ) {}
 
   async processBankInflow(input: BankInflowProcessInput): Promise<BankInflowProcessResult> {
@@ -486,6 +489,7 @@ export class InflowCreditService {
           amount: toAmountNumber(netAmount?.amount ?? grossAmount),
           currency: 'NGN',
         });
+        void this.referralQualificationService.evaluateForReferredUser(customerUser.id);
       }
     }
 

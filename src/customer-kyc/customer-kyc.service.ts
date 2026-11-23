@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, Logger, Inject, forwardRef } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { ProviderService } from '../provider/provider.service.js';
 import { CreateCustomerDto } from './dto/create-customer.dto.js';
@@ -20,6 +20,7 @@ import {
   describeCaughtProviderError,
   type KycFailureReason,
 } from '../common/utils/kyc-failure-compliance-email.util.js';
+import { ReferralQualificationService } from '../referrals/referral-qualification.service.js';
 
 @Injectable()
 export class CustomerKycService {
@@ -33,7 +34,13 @@ export class CustomerKycService {
     private readonly mixpanel: MixpanelService,
     private readonly emailService: EmailService,
     private readonly cacheService: CacheService,
+    @Inject(forwardRef(() => ReferralQualificationService))
+    private readonly referralQualificationService: ReferralQualificationService,
   ) {}
+
+  private triggerReferralQualification(userId: string) {
+    void this.referralQualificationService.evaluateForReferredUser(userId);
+  }
 
   /**
    * Safely parse a date string from provider responses
@@ -274,6 +281,7 @@ export class CustomerKycService {
       this.logger.log(
         `Tier 1 started via startTier1 for customer ${customer.id}, correlationId=${correlationId}, trackingId=${trackingId}`,
       );
+      this.triggerReferralQualification(userId);
 
       const fromTier = kycTierNumber(customer.tier);
       this.mixpanel.track(userId, MixpanelEvent.KycStarted, { tier: 1 });
@@ -417,6 +425,262 @@ export class CustomerKycService {
   /**
    * Submit Tier 2 account upgrade (NIN + live face). Requires Tier 1 wallet account (COMPLETED).
    */
+  /**
+   * Combined Tier 1+2 partnership KYC (Tier_0 only).
+   * Calls ALAT tier2-partnershipaccount-withoutOtp-v2 and lands on Tier_3 PENDING.
+   * NUBAN still arrives via account-creation callback; Tier 3 COMPLETED via upgrade webhook.
+   */
+  async startCombinedTier(
+    userId: string,
+    dto: {
+      bvn: string;
+      nin: string;
+      phoneNumber: string;
+      emailAddress: string;
+      residentialAddress: Record<string, string | undefined>;
+      liveImageOfFace: string;
+      correlationId: string;
+    },
+  ) {
+    const user = await this.databaseService.user.findUnique({ where: { id: userId } });
+    if (!user) throw new NotFoundException("We couldn't find your account. Please create an account to proceed.");
+
+    let customer = await this.databaseService.customer.findUnique({ where: { userId } });
+    const phone = dto.phoneNumber?.trim() ?? '';
+    const email = dto.emailAddress?.trim().toLowerCase() ?? '';
+    const nin = dto.nin?.trim() ?? '';
+    const liveImageOfFace = dto.liveImageOfFace?.trim() ?? '';
+    const correlationId = dto.correlationId?.trim() ?? '';
+    const residentialAddress = { ...dto.residentialAddress };
+    const bvn = this.bvnCrypto.normalizeBvn(dto.bvn ?? '');
+    const encryptedBvn = this.bvnCrypto.encrypt(bvn);
+    const bvnHash = this.bvnCrypto.hash(bvn);
+
+    if (!phone || !email || !nin || !liveImageOfFace || !correlationId) {
+      throw new BadRequestException('Phone, email, NIN, live face image, and correlation ID are required.');
+    }
+
+    if (!customer) {
+      await this.createCustomer(userId, {
+        userId,
+        firstName: user.firstName ?? undefined,
+        lastName: user.lastName ?? undefined,
+        emailAddress: email || user.email,
+        mobileNumber: phone,
+      });
+      customer = await this.databaseService.customer.findUnique({ where: { userId } });
+      if (!customer) {
+        throw new BadRequestException("We couldn't complete your account verification right now. Please try again.");
+      }
+    }
+
+    if (customer.tier !== KycTier.Tier_0) {
+      this.mixpanel.track(userId, MixpanelEvent.KycFailed, { tier: 3, reason: 'not_eligible' });
+      throw new BadRequestException(
+        'Combined KYC is only available for new accounts that have not started verification yet.',
+      );
+    }
+
+    const excludeCurrent = { id: { not: customer.id } };
+    const existingByPhone = await this.databaseService.customer.findFirst({
+      where: { mobileNumber: phone, ...excludeCurrent },
+    });
+    if (existingByPhone) {
+      this.mixpanel.track(userId, MixpanelEvent.KycFailed, { tier: 3, reason: 'duplicate_identity' });
+      this.notifyComplianceOfKycFailure({
+        userId,
+        customerId: customer.id,
+        currentTier: customer.tier,
+        tier: 3,
+        reason: 'duplicate_identity',
+        correlationId,
+        extra: { duplicateOn: 'phone' },
+      });
+      throw new ConflictException(
+        'This phone number is already linked to another account. Please use a different number or log in to the existing account.',
+      );
+    }
+    const existingByEmail = await this.databaseService.customer.findFirst({
+      where: { emailAddress: { equals: email, mode: 'insensitive' }, ...excludeCurrent },
+    });
+    if (existingByEmail) {
+      this.mixpanel.track(userId, MixpanelEvent.KycFailed, { tier: 3, reason: 'duplicate_identity' });
+      this.notifyComplianceOfKycFailure({
+        userId,
+        customerId: customer.id,
+        currentTier: customer.tier,
+        tier: 3,
+        reason: 'duplicate_identity',
+        correlationId,
+        extra: { duplicateOn: 'email' },
+      });
+      throw new ConflictException(
+        'This email address is already linked to another account. Please use a different email or log in to the existing account.',
+      );
+    }
+    const existingByBvn = await this.databaseService.customer.findFirst({
+      where: {
+        OR: [{ tier1BvnHash: bvnHash }, { tier1PendingBvn: bvn }],
+        ...excludeCurrent,
+      },
+    });
+    if (existingByBvn) {
+      this.mixpanel.track(userId, MixpanelEvent.KycFailed, { tier: 3, reason: 'duplicate_identity' });
+      this.notifyComplianceOfKycFailure({
+        userId,
+        customerId: customer.id,
+        currentTier: customer.tier,
+        tier: 3,
+        reason: 'duplicate_identity',
+        correlationId,
+        extra: { duplicateOn: 'bvn' },
+      });
+      throw new ConflictException(
+        'This BVN is already linked to another Galafy account. Please check your details or contact support if you believe this is a mistake.',
+      );
+    }
+
+    await this.databaseService.customer.update({
+      where: { id: customer.id },
+      data: {
+        tier1PendingBvn: encryptedBvn,
+        tier1BvnHash: bvnHash,
+        mobileNumber: phone,
+        emailAddress: email,
+        tier1FaceStatus: Tier1FaceStatus.PENDING,
+        tier1CompletedAt: null,
+        tier1AccountStatus: 'PENDING',
+        tier1AccountCompletedAt: null,
+        tier1Nuban: null,
+        tier1NubanName: null,
+      },
+    });
+
+    try {
+      const res = await this.providerService.tier2PartnershipAccountWithoutOtpV2({
+        bvn,
+        nin,
+        phoneNumber: phone,
+        emailAddress: email,
+        residentialAddress,
+        liveImageOfFace,
+        correlationId,
+      });
+
+      const trackingId = res.data?.trackingId ?? null;
+      const accountGenerationStatus = res.data?.accountGenerationStatus ?? null;
+      const addressVerificationStatus = res.data?.addressVerificationStatus ?? 'PENDING';
+
+      await this.databaseService.customer.update({
+        where: { id: customer.id },
+        data: {
+          tier: KycTier.Tier_3,
+          providerTierCode: 3,
+          tier3UpgradeStatus: Tier3UpgradeStatus.PENDING,
+          tier2UpgradeStatus: Tier2UpgradeStatus.COMPLETED,
+          tier2AddressVerificationStatus: addressVerificationStatus,
+          tier1CorrelationId: correlationId,
+          tier1TrackingId: trackingId,
+          tier1FaceStatus: Tier1FaceStatus.PENDING,
+          tier1AccountStatus: 'PENDING',
+          tier1AccountCompletedAt: null,
+          tier1CompletedAt: null,
+          tier1PendingBvn: encryptedBvn,
+          tier1BvnHash: bvnHash,
+          mobileNumber: phone,
+          emailAddress: email,
+        },
+      });
+
+      await this.databaseService.bvnVerification.upsert({
+        where: { customerId: customer.id },
+        create: { customerId: customer.id },
+        update: {},
+      });
+
+      await this.databaseService.ninVerification.upsert({
+        where: { customerId: customer.id },
+        create: { customerId: customer.id },
+        update: {},
+      });
+
+      await this.databaseService.addressVerification.upsert({
+        where: { customerId: customer.id },
+        create: {
+          customerId: customer.id,
+          verified: false,
+          residentialAddressJson: residentialAddress as object,
+          providerStatus: addressVerificationStatus,
+        },
+        update: {
+          verified: false,
+          residentialAddressJson: residentialAddress as object,
+          providerStatus: addressVerificationStatus,
+        },
+      });
+
+      this.logger.log(
+        `Combined KYC started customerId=${customer.id} correlationId=${correlationId} trackingId=${trackingId} tier=Tier_3 pending`,
+      );
+
+      this.mixpanel.track(userId, MixpanelEvent.KycStarted, { tier: 3 });
+      this.mixpanel.track(userId, MixpanelEvent.KycTierUpgraded, { from_tier: 0, to_tier: 3 });
+      this.mixpanel.identify(userId, { kyc_tier: 3 });
+
+      void this.adminNotificationService.notifyTierUpgrade({
+        customerId: customer.id,
+        userId,
+        tier: 'Tier 3',
+        status: 'PENDING',
+        email: user.email ?? email,
+      });
+
+      return {
+        success: true as const,
+        correlationId,
+        trackingId,
+        accountGenerationStatus,
+        addressVerificationStatus,
+        tier: KycTier.Tier_3,
+        tier3UpgradeStatus: Tier3UpgradeStatus.PENDING,
+      };
+    } catch (err) {
+      this.logger.warn(`Combined KYC provider call failed for customer ${customer.id}: ${err}`);
+      await this.databaseService.customer.update({
+        where: { id: customer.id },
+        data: {
+          tier: KycTier.Tier_0,
+          providerTierCode: 0,
+          tier1FaceStatus: Tier1FaceStatus.FAILED,
+          tier1PendingBvn: null,
+          tier1BvnHash: null,
+          tier1CompletedAt: null,
+          tier1AccountStatus: 'FAILED',
+          tier1AccountCompletedAt: null,
+          tier1Nuban: null,
+          tier1NubanName: null,
+          tier1CorrelationId: null,
+          tier1TrackingId: null,
+          tier2UpgradeStatus: null,
+          tier3UpgradeStatus: null,
+          tier2AddressVerificationStatus: null,
+        },
+      });
+      this.mixpanel.track(userId, MixpanelEvent.KycFailed, { tier: 3, reason: 'provider_error' });
+      this.notifyComplianceOfKycFailure({
+        userId,
+        customerId: customer.id,
+        currentTier: KycTier.Tier_0,
+        tier: 3,
+        reason: 'provider_error',
+        error: err,
+        correlationId,
+        addressFields: residentialAddress,
+      });
+      throw err;
+    }
+  }
+
   async startTier2(userId: string, dto: { nin: string; bvn?: string; liveImageOfFace: string }) {
     const customer = await this.databaseService.customer.findUnique({
       where: { userId },
@@ -522,6 +786,7 @@ export class CustomerKycService {
       where: { id: customer.id },
       data: tier2CustomerUpdate,
     });
+    this.triggerReferralQualification(userId);
 
     await this.databaseService.ninVerification.upsert({
       where: { customerId: customer.id },
@@ -1110,6 +1375,10 @@ export class CustomerKycService {
         balanceRestrictedAt: null,
       },
     });
+
+    if (existing.userId) {
+      this.triggerReferralQualification(existing.userId);
+    }
 
     await this.databaseService.addressVerification.upsert({
       where: { customerId },

@@ -2,6 +2,8 @@ import { BadRequestException, HttpException, HttpStatus, Injectable, Logger } fr
 import type {
   AlatTier1Request,
   AlatTier1Response,
+  AlatTier2Request,
+  AlatTier2Response,
   AlatCountryModel,
   AlatCountryItem,
   AlatStateItem,
@@ -642,6 +644,18 @@ export class ProviderService {
    */
   async tier1BvnWithoutOtpV2(body: AlatTier1Request): Promise<AlatTier1Response> {
     return this.makeKycRequest<AlatTier1Response>('/partnership/tier1-bvn-withoutOtp-v2', 'POST', body);
+  }
+
+  /**
+   * Combined Tier 1+2 partnership account (BVN + NIN + face + address, no OTP).
+   * Account NUBAN still arrives via account-creation callback.
+   */
+  async tier2PartnershipAccountWithoutOtpV2(body: AlatTier2Request): Promise<AlatTier2Response> {
+    return this.makeKycRequest<AlatTier2Response>(
+      '/partnership/tier2-partnershipaccount-withoutOtp-v2',
+      'POST',
+      body,
+    );
   }
 
   /**

@@ -174,6 +174,15 @@ async function seedConfig() {
       type: ConfigType.BOOLEAN,
       description: 'Require all admin accounts to complete TOTP 2FA before signing in',
     },
+
+    // Referrals
+    {
+      key: 'REFERRAL_POINTS_TO_NAIRA',
+      category: 'REFERRALS',
+      value: '10',
+      type: ConfigType.NUMBER,
+      description: 'Conversion rate: 1 referral point = Naira amount',
+    },
   ];
 
   for (const config of configs) {

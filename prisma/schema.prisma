@@ -42,6 +42,37 @@ enum KycReminderCampaignStatus {
   FAILED
 }
 
+enum ReferralCampaignStatus {
+  DRAFT
+  SCHEDULED
+  ACTIVE
+  COMPLETED
+  ENDED
+}
+
+enum ReferralRewardType {
+  POINTS
+  NAIRA
+}
+
+enum ReferralStatus {
+  JOINED
+  PENDING
+  COMPLETED
+}
+
+enum ReferralRedemptionStatus {
+  PENDING_REVIEW
+  APPROVED
+  COMPLETED
+  REJECTED
+}
+
+enum ReferralActivityActorType {
+  ADMIN
+  SYSTEM
+}
+
 enum TransactionType {
   INFLOW
   SPRAY
@@ -213,6 +244,10 @@ model User {
   referralsGiven    Referral[] @relation("ReferralsGiven")
   referralReceived  Referral?  @relation("ReferralReceived")
 
+  referralPointsBalance ReferralPointsBalance?
+  referralPointsLedger  ReferralPointsLedger[]
+  referralRedemptions   ReferralRedemption[]
+
   @@index([username]) // Index for username search
 }
 
@@ -223,10 +258,146 @@ model Referral {
   codeUsed       String
   createdAt      DateTime @default(now())
 
+  campaignId String?
+  campaign   ReferralCampaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+
+  status               ReferralStatus @default(JOINED)
+  referrerRewardAmount Decimal?       @db.Decimal(19, 2)
+  refereeRewardAmount  Decimal?       @db.Decimal(19, 2)
+  qualifiedAt          DateTime?
+  completedAt          DateTime?
+
   referrer     User @relation("ReferralsGiven", fields: [referrerId], references: [id], onDelete: Cascade)
   referredUser User @relation("ReferralReceived", fields: [referredUserId], references: [id], onDelete: Cascade)
 
+  pointsLedgerEntries ReferralPointsLedger[]
+
   @@index([referrerId])
+  @@index([campaignId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model ReferralCampaign {
+  id          String  @id @default(uuid())
+  name        String
+  description String?
+
+  startDate DateTime
+  endDate   DateTime?
+
+  status ReferralCampaignStatus @default(DRAFT)
+
+  rewardType     ReferralRewardType @default(POINTS)
+  referrerReward Decimal            @db.Decimal(19, 2)
+  refereeReward  Decimal?           @db.Decimal(19, 2)
+  rewardCap      Decimal?           @db.Decimal(19, 2)
+
+  requireKyc         Boolean  @default(false)
+  minKycTier         KycTier?
+  requireMinDeposit  Boolean  @default(false)
+  minDepositAmount   Decimal? @db.Decimal(19, 2)
+
+  notifyEmail Boolean @default(true)
+  notifyPush  Boolean @default(true)
+
+  createdByAdminId String?
+  createdByAdmin   Admin?  @relation("ReferralCampaignCreator", fields: [createdByAdminId], references: [id], onDelete: SetNull)
+
+  referrals  Referral[]
+  activities ReferralCampaignActivity[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status])
+  @@index([startDate])
+  @@index([endDate])
+  @@index([createdByAdminId])
+}
+
+model ReferralPointsBalance {
+  id     String @id @default(uuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  balance          Decimal @default(0) @db.Decimal(19, 2)
+  lifetimeEarned   Decimal @default(0) @db.Decimal(19, 2)
+  lifetimeRedeemed Decimal @default(0) @db.Decimal(19, 2)
+
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+}
+
+model ReferralPointsLedger {
+  id     String @id @default(uuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  referralId String?
+  referral   Referral? @relation(fields: [referralId], references: [id], onDelete: SetNull)
+
+  redemptionId String?
+  redemption   ReferralRedemption? @relation(fields: [redemptionId], references: [id], onDelete: SetNull)
+
+  delta        Decimal @db.Decimal(19, 2)
+  reason       String
+  balanceAfter Decimal @db.Decimal(19, 2)
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([referralId])
+  @@index([redemptionId])
+}
+
+model ReferralRedemption {
+  id     String @id @default(uuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  points      Decimal @db.Decimal(19, 2)
+  nairaAmount Decimal @db.Decimal(19, 2)
+
+  status ReferralRedemptionStatus @default(PENDING_REVIEW)
+
+  payoutBankName      String?
+  payoutAccountLast4  String?
+  payoutAccountName   String?
+
+  reviewedByAdminId String?
+  reviewedByAdmin   Admin?    @relation("ReferralRedemptionReviewer", fields: [reviewedByAdminId], references: [id], onDelete: SetNull)
+  reviewedAt        DateTime?
+  rejectReason      String?
+
+  ledgerEntries ReferralPointsLedger[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([status])
+  @@index([createdAt])
+  @@index([reviewedByAdminId])
+}
+
+model ReferralCampaignActivity {
+  id         String @id @default(uuid())
+  campaignId String
+  campaign   ReferralCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  actorType    ReferralActivityActorType
+  actorAdminId String?
+  actorAdmin   Admin?  @relation("ReferralCampaignActivityAdmin", fields: [actorAdminId], references: [id], onDelete: SetNull)
+
+  action  String
+  details Json?
+
+  createdAt DateTime @default(now())
+
+  @@index([campaignId, createdAt])
+  @@index([actorAdminId])
+  @@index([action])
 }
 
 model UserSettings {
@@ -840,6 +1011,10 @@ model Admin {
   approvedPayouts PayoutTransaction[] @relation("ApprovedPayouts")
   rejectedPayouts PayoutTransaction[] @relation("RejectedPayouts")
   kycReminderCampaigns KycReminderCampaign[]
+
+  referralCampaignsCreated ReferralCampaign[]         @relation("ReferralCampaignCreator")
+  referralRedemptionsReviewed ReferralRedemption[]    @relation("ReferralRedemptionReviewer")
+  referralCampaignActivities  ReferralCampaignActivity[] @relation("ReferralCampaignActivityAdmin")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @default(now())

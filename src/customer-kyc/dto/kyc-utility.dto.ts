@@ -122,3 +122,45 @@ export class StartTier3Dto {
   @IsObject()
   residentialAddress: ResidentialAddressDto;
 }
+
+/**
+ * Combined Tier 1+2 partnership account (Tier_0 only).
+ * Calls ALAT tier2-partnershipaccount-withoutOtp-v2; lands on Tier_3 PENDING.
+ */
+export class StartCombinedTierDto {
+  @ApiProperty({ example: '12345678901', description: 'BVN' })
+  @IsString()
+  @IsNotEmpty()
+  bvn: string;
+
+  @ApiProperty({ example: '12345678901', description: 'NIN' })
+  @IsString()
+  @IsNotEmpty()
+  nin: string;
+
+  @ApiProperty({ example: '08012345678', description: 'Phone number' })
+  @IsString()
+  @IsNotEmpty()
+  phoneNumber: string;
+
+  @ApiProperty({ example: 'user@example.com', description: 'Email address' })
+  @IsEmail()
+  @IsNotEmpty()
+  emailAddress: string;
+
+  @ApiProperty({ description: 'Residential address (state, lga, city, etc.)' })
+  @ValidateNested()
+  @Type(() => ResidentialAddressDto)
+  @IsObject()
+  residentialAddress: ResidentialAddressDto;
+
+  @ApiProperty({ description: 'Base64-encoded live face image' })
+  @IsString()
+  @IsNotEmpty()
+  liveImageOfFace: string;
+
+  @ApiProperty({ example: 'corr-id-123', description: 'Correlation ID (provided by frontend)' })
+  @IsString()
+  @IsNotEmpty()
+  correlationId: string;
+}

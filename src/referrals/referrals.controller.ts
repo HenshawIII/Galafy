@@ -45,8 +45,7 @@ export class ReferralsController {
   })
   @ApiResponse({
     status: 200,
-    description:
-      'Referral summary (generates code if missing). referralBalance is a placeholder (0.00) until earnings are implemented.',
+    description: 'Referral summary (generates code if missing) with live points balance.',
   })
   async getMine(@Request() req: { user: { id: string } }) {
     return this.referralsService.getReferralSummary(req.user.id);
@@ -86,12 +85,10 @@ export class ReferralsController {
 
   @Post('claim')
   @ApiOperation({
-    summary: 'Claim earned referral balance (not available yet)',
+    summary: 'Claim earned referral points (creates a pending redemption request)',
   })
-  @ApiResponse({
-    status: 400,
-    description: 'Referral balance claims are not available yet',
-  })
+  @ApiResponse({ status: 200, description: 'Redemption request created' })
+  @ApiResponse({ status: 400, description: 'Insufficient or zero balance' })
   async claim(@Request() req: { user: { id: string } }) {
     return this.referralsService.claimReferralBalance(req.user.id);
   }

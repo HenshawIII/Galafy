@@ -4,9 +4,15 @@ import { CustomerKycService } from './customer-kyc.service.js';
 import { DatabaseModule } from '../database/database.module.js';
 import { ProviderModule } from '../provider/provider.module.js';
 import { CacheModule } from '../cache/cache.module.js';
+import { ReferralsModule } from '../referrals/referrals.module.js';
 
 @Module({
-  imports: [DatabaseModule, CacheModule, forwardRef(() => ProviderModule)],
+  imports: [
+    DatabaseModule,
+    CacheModule,
+    forwardRef(() => ProviderModule),
+    forwardRef(() => ReferralsModule),
+  ],
   controllers: [CustomerKycController],
   providers: [CustomerKycService],
   exports: [CustomerKycService],

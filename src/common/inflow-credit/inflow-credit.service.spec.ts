@@ -12,6 +12,7 @@ import { AccountRestrictionNotifyService } from '../account-restriction/account-
 import { AdminNotificationService } from '../../admin/admin-notification.service.js';
 import { SprayTransferLookupService } from '../provider-notification/spray-transfer-lookup.service.js';
 import { MixpanelService } from '../../analytics/mixpanel.service.js';
+import { ReferralQualificationService } from '../../referrals/referral-qualification.service.js';
 
 function mockFn<T extends (...args: unknown[]) => unknown>(impl?: T) {
   const fn = (...args: Parameters<T>) => {
@@ -55,6 +56,10 @@ describe('InflowCreditService', () => {
         { provide: AdminNotificationService, useValue: {} },
         { provide: SprayTransferLookupService, useValue: sprayLookup },
         { provide: MixpanelService, useValue: { track: mockFn(), identify: mockFn(), setOnce: mockFn() } },
+        {
+          provide: ReferralQualificationService,
+          useValue: { evaluateForReferredUser: mockFn(async () => undefined) },
+        },
       ],
     }).compile();
 

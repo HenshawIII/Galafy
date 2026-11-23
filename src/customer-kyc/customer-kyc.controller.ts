@@ -26,7 +26,12 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { CreateCustomerDto } from './dto/create-customer.dto.js';
 import { UpdateCustomerNameDto, UpdateCustomerContactsDto } from './dto/update-customer.dto.js';
 import { GetAllCustomersQueryDto } from './dto/customer-query.dto.js';
-import { StartTier1Dto, StartTier2Dto, StartTier3Dto } from './dto/kyc-utility.dto.js';
+import {
+  StartTier1Dto,
+  StartTier2Dto,
+  StartTier3Dto,
+  StartCombinedTierDto,
+} from './dto/kyc-utility.dto.js';
 
 @ApiTags('customers')
 @Controller('customer-kyc')
@@ -174,6 +179,44 @@ export class CustomerKycController {
     const userId = req.user?.id;
     if (!userId) throw new Error('User ID is required. Please ensure you are authenticated.');
     return this.customerKycService.startTier1(userId, dto);
+  }
+
+  @Post('kyc/combined-tier/start')
+  @ApiOperation({
+    summary: 'Start combined Tier 1+2 partnership KYC (Tier_0 only)',
+    description:
+      'One-shot BVN + NIN + live face + residential address via ALAT tier2-partnershipaccount-withoutOtp-v2. Lands on Tier_3 PENDING; NUBAN via account-creation callback; Tier 3 COMPLETED via account-upgrade webhook.',
+  })
+  @ApiBody({ type: StartCombinedTierDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Combined KYC submitted; tier Tier_3 with tier3UpgradeStatus PENDING',
+    schema: {
+      example: {
+        success: true,
+        correlationId: 'corr-id-123',
+        trackingId: 'tracking-uuid',
+        accountGenerationStatus: 'PENDING',
+        addressVerificationStatus: 'PENDING',
+        tier: 'Tier_3',
+        tier3UpgradeStatus: 'PENDING',
+      },
+    },
+  })
+  @ApiResponse({ status: 400, description: 'Not Tier_0 or invalid payload' })
+  @ApiResponse({ status: 409, description: 'Duplicate phone/email/BVN' })
+  async startCombinedTier(@Request() req: any, @Body(ValidationPipe) dto: StartCombinedTierDto) {
+    const userId = req.user?.id;
+    if (!userId) throw new Error('User ID is required. Please ensure you are authenticated.');
+    return this.customerKycService.startCombinedTier(userId, {
+      bvn: dto.bvn,
+      nin: dto.nin,
+      phoneNumber: dto.phoneNumber,
+      emailAddress: dto.emailAddress,
+      residentialAddress: dto.residentialAddress as Record<string, string | undefined>,
+      liveImageOfFace: dto.liveImageOfFace,
+      correlationId: dto.correlationId,
+    });
   }
 
   @Get('reference/dropdown')

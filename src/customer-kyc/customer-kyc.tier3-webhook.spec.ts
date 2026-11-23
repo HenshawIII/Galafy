@@ -65,6 +65,7 @@ describe('CustomerKycService Tier 3 provider webhook helpers', () => {
       mixpanel as any,
       emailService as any,
       cacheService as any,
+      { evaluateForReferredUser: async () => undefined } as any,
     );
   });
 
