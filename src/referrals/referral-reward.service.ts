@@ -257,18 +257,26 @@ export class ReferralRewardService {
       if (campaign.notifyPush) {
         if (referrerAmount.gt(0)) {
           await this.notificationsService.sendNotificationIfEnabled(referrerId, {
-            type: 'REFERRAL_REWARD',
-            title,
-            message: `You earned ${referrerAmount.toString()} ${unit} from campaign ${campaign.name}`,
-            data: { campaignId: campaign.id },
+            data: {
+              type: 'REFERRAL_REWARD',
+              campaignId: campaign.id,
+            },
+            notification: {
+              title,
+              body: `You earned ${referrerAmount.toString()} ${unit} from campaign ${campaign.name}`,
+            },
           });
         }
         if (refereeAmount.gt(0)) {
           await this.notificationsService.sendNotificationIfEnabled(referredUserId, {
-            type: 'REFERRAL_REWARD',
-            title,
-            message: `You earned ${refereeAmount.toString()} ${unit} as a welcome referral reward`,
-            data: { campaignId: campaign.id },
+            data: {
+              type: 'REFERRAL_REWARD',
+              campaignId: campaign.id,
+            },
+            notification: {
+              title,
+              body: `You earned ${refereeAmount.toString()} ${unit} as a welcome referral reward`,
+            },
           });
         }
       }

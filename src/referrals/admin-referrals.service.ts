@@ -81,7 +81,14 @@ export class AdminReferralsService {
         ? pointsAwarded.div(completedReferrals).toFixed(0)
         : '0';
 
-    let activeCampaignCard = null;
+    let activeCampaignCard: {
+      id: string;
+      name: string;
+      status: ReferralCampaignStatus;
+      completed: number;
+      points: string;
+      endsOn: string | null;
+    } | null = null;
     if (activeCampaign) {
       const [cCompleted, cPoints] = await Promise.all([
         this.databaseService.referral.count({

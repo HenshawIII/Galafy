@@ -14,6 +14,7 @@ import {
   ReferralStatus,
 } from '../../generated/prisma/enums.js';
 import { REFERRAL_ERRORS } from './referral.constants.js';
+import type { Prisma } from '../../generated/prisma/client.js';
 
 export type CreateCampaignInput = {
   name: string;
@@ -175,10 +176,7 @@ export class ReferralCampaignService {
       input.endDate !== undefined ? input.endDate : existing.endDate;
     const asDraft =
       input.asDraft ?? existing.status === ReferralCampaignStatus.DRAFT;
-    const status =
-      existing.status === ReferralCampaignStatus.ENDED
-        ? existing.status
-        : this.resolveStatus(startDate, endDate, asDraft);
+    const status = this.resolveStatus(startDate, endDate, asDraft);
 
     const campaign = await this.databaseService.referralCampaign.update({
       where: { id: campaignId },
@@ -325,7 +323,7 @@ export class ReferralCampaignService {
           actorType,
           actorAdminId,
           action,
-          details: details ?? undefined,
+          details: (details ?? undefined) as Prisma.InputJsonValue | undefined,
         },
       });
     } catch (error) {
