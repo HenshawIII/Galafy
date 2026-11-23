@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { DatabaseModule } from '../database/database.module.js';
 import { ConfigModule } from '../config/config.module.js';
 import { NotificationsModule } from '../notifications/notifications.module.js';
@@ -19,7 +19,7 @@ import { AdminReferralsController } from './admin-referrals.controller.js';
     ConfigModule,
     NotificationsModule,
     EmailModule,
-    AdminAuthModule,
+    forwardRef(() => AdminAuthModule),
   ],
   controllers: [ReferralsController, AdminReferralsController],
   providers: [

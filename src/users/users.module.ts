@@ -20,7 +20,7 @@ config();
     CustomerKycModule,
     CacheModule,
     NotificationsModule,
-    ReferralsModule,
+    forwardRef(() => ReferralsModule),
     JwtModule.register({
       secret: process.env.JWT_SECRET,
       signOptions: { expiresIn: '7d' }, // 7 days - suitable for mobile apps
