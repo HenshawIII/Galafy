@@ -54,6 +54,7 @@ import {
   getKycReminderScenario,
   isCustomerKycPending,
 } from '../common/utils/admin-kyc.util.js';
+import { buildTier0InclusiveUserWhere } from '../common/utils/tier0-user-filter.util.js';
 import {
   getKycReminderCatalogEntry,
   getKycReminderTemplate,
@@ -334,9 +335,21 @@ export class AdminService {
 
   private buildUsersListWhere(filters: GetUsersDto): Record<string, unknown> {
     const where: any = {};
+    /** When Tier_0 is selected without AML filter, include Customer.tier=Tier_0 and users with no customer. */
+    let tier0Inclusive = false;
 
     if (filters.tier === 'NoTier') {
       where.customer = null;
+    } else if (filters.tier === 'Tier_0') {
+      const tier0Where = buildTier0InclusiveUserWhere({
+        isAmlRestricted: filters.isAmlRestricted,
+      });
+      if (tier0Where.OR) {
+        tier0Inclusive = true;
+        where.OR = tier0Where.OR;
+      } else {
+        Object.assign(where, tier0Where);
+      }
     } else if (filters.tier) {
       where.customer = {
         tier: filters.tier,
@@ -348,6 +361,8 @@ export class AdminService {
 
     if (filters.kycStatus === 'pending') {
       if (filters.tier === 'NoTier' || filters.tier === 'Tier_0') {
+        // Tier_0 / no-customer are never "pending" KYC for this filter
+        delete where.OR;
         where.customer = { id: 'impossible-no-match' };
       } else if (where.customer && typeof where.customer === 'object') {
         where.customer = { ...where.customer, ...buildPendingKycCustomerWhere() };
@@ -356,6 +371,7 @@ export class AdminService {
       }
     } else if (filters.kycStatus === 'completed') {
       if (filters.tier === 'NoTier' || filters.tier === 'Tier_0') {
+        delete where.OR;
         where.customer = { id: 'impossible-no-match' };
       } else if (where.customer && typeof where.customer === 'object') {
         where.customer = { ...where.customer, ...buildCompletedKycCustomerWhere() };
@@ -401,6 +417,24 @@ export class AdminService {
       if (where.customer === null) {
         // NoTier + account number cannot match
         where.customer = { id: 'impossible-no-match' };
+      } else if (tier0Inclusive) {
+        // NUBAN requires a wallet — only Tier_0 customers; drop no-customer branch
+        delete where.OR;
+        const tier0WithWallet = { customer: { tier: 'Tier_0', ...walletFilter } };
+        if (Array.isArray(where.AND)) {
+          where.AND = [
+            tier0WithWallet,
+            ...where.AND.filter(
+              (clause: any) =>
+                !(
+                  Array.isArray(clause?.OR) &&
+                  clause.OR.some((c: any) => c.customer === null || c.customer?.tier === 'Tier_0')
+                ),
+            ),
+          ];
+        } else {
+          where.customer = { tier: 'Tier_0', ...walletFilter };
+        }
       } else if (where.customer && typeof where.customer === 'object') {
         where.customer = { ...where.customer, ...walletFilter };
       } else {
@@ -1338,10 +1372,6 @@ export class AdminService {
       throw new BadRequestException('Cannot send KYC reminder to unverified email address');
     }
 
-    if (!user.customer) {
-      throw new BadRequestException('User has no customer profile; KYC reminder not applicable');
-    }
-
     if (!canReceiveKycReminder(user.customer)) {
       throw new BadRequestException('KYC reminder is not applicable for users who have completed Tier 3 verification');
     }
@@ -1387,25 +1417,49 @@ export class AdminService {
 
   /**
    * Catalog of fixed KYC/tier reminder rows with live recipient counts (Tier 0–2).
+   * Tier_0 includes Customer.tier=Tier_0 plus users with no customer record.
    */
   async getKycReminderCatalog() {
     const tiers = KYC_REMINDER_CATALOG.map((entry) => entry.targetTier);
-    const grouped = await this.databaseService.customer.groupBy({
-      by: ['tier'],
-      where: { tier: { in: [...tiers] } },
-      _count: { _all: true },
-    });
+    const [grouped, noCustomerCount] = await Promise.all([
+      this.databaseService.customer.groupBy({
+        by: ['tier'],
+        where: { tier: { in: [...tiers] } },
+        _count: { _all: true },
+      }),
+      this.databaseService.user.count({ where: { customer: null } }),
+    ]);
     const countByTier = new Map(grouped.map((row) => [row.tier, row._count._all]));
 
     return {
-      reminders: KYC_REMINDER_CATALOG.map((entry) => ({
-        messageKey: entry.messageKey,
-        title: entry.title,
-        snippet: entry.snippet,
-        targetTier: entry.targetTier,
-        recipients: countByTier.get(entry.targetTier) ?? 0,
-      })),
+      reminders: KYC_REMINDER_CATALOG.map((entry) => {
+        let recipients = countByTier.get(entry.targetTier) ?? 0;
+        if (entry.targetTier === KycTier.Tier_0) {
+          recipients += noCustomerCount;
+        }
+        return {
+          messageKey: entry.messageKey,
+          title: entry.title,
+          snippet: entry.snippet,
+          targetTier: entry.targetTier,
+          recipients,
+        };
+      }),
     };
+  }
+
+  /** Recipient count for a bulk KYC reminder target tier (Tier_0 includes no-customer users). */
+  private async countKycReminderRecipients(targetTier: KycTier): Promise<number> {
+    const customerCount = await this.databaseService.customer.count({
+      where: { tier: targetTier },
+    });
+    if (targetTier !== KycTier.Tier_0) {
+      return customerCount;
+    }
+    const noCustomerCount = await this.databaseService.user.count({
+      where: { customer: null },
+    });
+    return customerCount + noCustomerCount;
   }
 
   /**
@@ -1432,9 +1486,7 @@ export class AdminService {
       }
     }
 
-    const recipientCount = await this.databaseService.customer.count({
-      where: { tier: targetTier },
-    });
+    const recipientCount = await this.countKycReminderRecipients(targetTier);
 
     const campaign = await this.databaseService.kycReminderCampaign.create({
       data: {
@@ -1490,6 +1542,69 @@ export class AdminService {
     let inAppSentCount = 0;
     let failedCount = 0;
 
+    const deliverReminder = async (params: {
+      user: {
+        id: string;
+        email: string | null;
+        firstName: string | null;
+        lastName: string | null;
+        username: string | null;
+        isVerified: boolean;
+      };
+      scenario: ReturnType<typeof getKycReminderScenario>;
+    }) => {
+      const template = getKycReminderTemplate(params.scenario);
+      let recipientFailed = false;
+
+      if (campaign.channelEmail) {
+        if (!params.user.isVerified || !params.user.email || !kycUrl) {
+          recipientFailed = true;
+        } else {
+          try {
+            await this.emailService.sendKycReminderEmail(params.user.email, {
+              firstName: params.user.firstName,
+              lastName: params.user.lastName,
+              username: params.user.username,
+              kycUrl,
+              scenario: params.scenario,
+            });
+            emailSentCount += 1;
+          } catch (err: any) {
+            recipientFailed = true;
+            this.logger.warn(
+              `Bulk KYC email failed campaign=${campaignId} user=${params.user.id}: ${err?.message}`,
+            );
+          }
+        }
+      }
+
+      if (campaign.channelInApp) {
+        try {
+          await this.notificationsService.sendNotificationIfEnabled(params.user.id, {
+            data: {
+              type: 'KYC_REMINDER',
+              scenario: params.scenario,
+              ...(kycUrl ? { kycUrl } : {}),
+            },
+            notification: {
+              title: template.headline,
+              body: template.message,
+            },
+          });
+          inAppSentCount += 1;
+        } catch (err: any) {
+          recipientFailed = true;
+          this.logger.warn(
+            `Bulk KYC in-app failed campaign=${campaignId} user=${params.user.id}: ${err?.message}`,
+          );
+        }
+      }
+
+      if (recipientFailed) {
+        failedCount += 1;
+      }
+    };
+
     try {
       for (;;) {
         const customers = await this.databaseService.customer.findMany({
@@ -1530,58 +1645,10 @@ export class AdminService {
           if (!user || !canReceiveKycReminder(customer)) {
             continue;
           }
-
-          const scenario = getKycReminderScenario(customer);
-          const template = getKycReminderTemplate(scenario);
-          let recipientFailed = false;
-
-          if (campaign.channelEmail) {
-            if (!user.isVerified || !kycUrl) {
-              recipientFailed = true;
-            } else {
-              try {
-                await this.emailService.sendKycReminderEmail(user.email, {
-                  firstName: user.firstName,
-                  lastName: user.lastName,
-                  username: user.username,
-                  kycUrl,
-                  scenario,
-                });
-                emailSentCount += 1;
-              } catch (err: any) {
-                recipientFailed = true;
-                this.logger.warn(
-                  `Bulk KYC email failed campaign=${campaignId} user=${user.id}: ${err?.message}`,
-                );
-              }
-            }
-          }
-
-          if (campaign.channelInApp) {
-            try {
-              await this.notificationsService.sendNotificationIfEnabled(user.id, {
-                data: {
-                  type: 'KYC_REMINDER',
-                  scenario,
-                  ...(kycUrl ? { kycUrl } : {}),
-                },
-                notification: {
-                  title: template.headline,
-                  body: template.message,
-                },
-              });
-              inAppSentCount += 1;
-            } catch (err: any) {
-              recipientFailed = true;
-              this.logger.warn(
-                `Bulk KYC in-app failed campaign=${campaignId} user=${user.id}: ${err?.message}`,
-              );
-            }
-          }
-
-          if (recipientFailed) {
-            failedCount += 1;
-          }
+          await deliverReminder({
+            user,
+            scenario: getKycReminderScenario(customer),
+          });
         }
 
         await this.databaseService.kycReminderCampaign.update({
@@ -1590,6 +1657,49 @@ export class AdminService {
         });
 
         await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+
+      // Tier_0 campaigns also include users who never started KYC (no customer row)
+      if (campaign.targetTier === KycTier.Tier_0) {
+        let userCursor: string | undefined;
+        for (;;) {
+          const users = await this.databaseService.user.findMany({
+            where: { customer: null },
+            take: batchSize,
+            ...(userCursor
+              ? {
+                  skip: 1,
+                  cursor: { id: userCursor },
+                }
+              : {}),
+            orderBy: { id: 'asc' },
+            select: {
+              id: true,
+              email: true,
+              firstName: true,
+              lastName: true,
+              username: true,
+              isVerified: true,
+            },
+          });
+
+          if (users.length === 0) break;
+          userCursor = users[users.length - 1]?.id;
+
+          for (const user of users) {
+            await deliverReminder({
+              user,
+              scenario: getKycReminderScenario(null),
+            });
+          }
+
+          await this.databaseService.kycReminderCampaign.update({
+            where: { id: campaignId },
+            data: { emailSentCount, inAppSentCount, failedCount },
+          });
+
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
       }
 
       await this.databaseService.kycReminderCampaign.update({

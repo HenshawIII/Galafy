@@ -110,6 +110,7 @@ describe('admin-kyc.util', () => {
   });
 
   it('canReceiveKycReminder blocks only Tier 3 completed users', () => {
+    expect(canReceiveKycReminder(null)).toBe(true);
     expect(
       canReceiveKycReminder({
         tier: KycTier.Tier_0,
@@ -133,6 +134,7 @@ describe('admin-kyc.util', () => {
   });
 
   it('getKycReminderScenario maps tier states to reminder templates', () => {
+    expect(getKycReminderScenario(null)).toBe(KycReminderScenario.TIER0_START);
     expect(
       getKycReminderScenario({
         tier: KycTier.Tier_0,

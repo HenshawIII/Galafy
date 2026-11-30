@@ -54,7 +54,8 @@ export class GetUsersDto {
   @ApiProperty({
     required: false,
     enum: UserTierFilter,
-    description: 'Filter by KYC tier. Use "NoTier" to filter users without customer records (no KYC).',
+    description:
+      'Filter by KYC tier. Tier_0 includes users with Customer.tier=Tier_0 and users without a customer record. Use "NoTier" for only users without a customer record.',
   })
   @IsOptional()
   @IsEnum(UserTierFilter)

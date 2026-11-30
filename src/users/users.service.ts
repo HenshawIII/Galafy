@@ -32,6 +32,10 @@ import {
   oauthConflictMethod,
   oauthOnlyLoginMessage,
 } from '../common/utils/auth-conflict-messages.util.js';
+import {
+  DISPOSABLE_EMAIL_ERROR,
+  isDisposableEmail,
+} from '../common/utils/disposable-email.util.js';
 import * as bcrypt from 'bcrypt';
 import { JwtService } from '@nestjs/jwt';
 import { EmailService } from './email.service.js';
@@ -119,6 +123,10 @@ export class UsersService {
 
     // Normalize email to lowercase for case-insensitive comparison
     const normalizedEmail = signupDto.email.toLowerCase().trim();
+
+    if (isDisposableEmail(normalizedEmail)) {
+      throw new BadRequestException(DISPOSABLE_EMAIL_ERROR);
+    }
 
     // Check if user already exists (case-insensitive)
     const existingUser = await this.findUserByEmailCaseInsensitive(signupDto.email);
@@ -597,6 +605,9 @@ export class UsersService {
     // Also check if email already exists (case-insensitive) before creating
     if (createUserDto.email) {
       const normalizedEmail = createUserDto.email.toLowerCase().trim();
+      if (isDisposableEmail(normalizedEmail)) {
+        throw new BadRequestException(DISPOSABLE_EMAIL_ERROR);
+      }
       const existingUser = await this.findUserByEmailCaseInsensitive(normalizedEmail);
       if (existingUser) {
         throw new ConflictException(

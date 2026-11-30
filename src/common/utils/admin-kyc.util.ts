@@ -53,12 +53,15 @@ export enum KycReminderScenario {
   TIER3_COMPLETE = 'TIER3_COMPLETE',
 }
 
-/** Block reminders only for Tier 3 users who have completed Tier 3 KYC. */
-export function canReceiveKycReminder(customer: CustomerKycFields): boolean {
+/** Block reminders only for Tier 3 users who have completed Tier 3 KYC. Null customer = Tier 0 (eligible). */
+export function canReceiveKycReminder(customer: CustomerKycFields | null | undefined): boolean {
+  if (!customer) return true;
   return !(customer.tier === KycTier.Tier_3 && isTier3Complete(customer));
 }
 
-export function getKycReminderScenario(customer: CustomerKycFields): KycReminderScenario {
+/** Null / missing customer is treated as Tier 0 (not started). */
+export function getKycReminderScenario(customer: CustomerKycFields | null | undefined): KycReminderScenario {
+  if (!customer) return KycReminderScenario.TIER0_START;
   switch (customer.tier) {
     case KycTier.Tier_0:
       return KycReminderScenario.TIER0_START;
