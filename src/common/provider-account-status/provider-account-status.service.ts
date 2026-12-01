@@ -1,12 +1,16 @@
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { DatabaseService } from '../../database/database.service.js';
 import { ProviderService } from '../../provider/provider.service.js';
+import { CacheService } from '../../cache/cache.service.js';
 import { resolvePartnershipAccountNumber } from '../utils/customer-account.util.js';
 import {
   isProviderOutboundBlocked,
   normalizeProviderAccountStatus,
   PartnerAccountStatusSnapshot,
 } from './provider-account-status.util.js';
+
+const FRESH_TTL_SEC = 15 * 60;
+const STALE_TTL_SEC = 24 * 60 * 60;
 
 @Injectable()
 export class ProviderAccountStatusService {
@@ -15,9 +19,46 @@ export class ProviderAccountStatusService {
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly providerService: ProviderService,
+    private readonly cacheService: CacheService,
   ) {}
 
+  private freshCacheKey(accountNumber: string): string {
+    return `provider:partner-kyc:${accountNumber}`;
+  }
+
+  private staleCacheKey(accountNumber: string): string {
+    return `provider:partner-kyc:${accountNumber}:stale`;
+  }
+
   async fetchPartnerAccountStatus(accountNumber: string): Promise<PartnerAccountStatusSnapshot> {
+    const freshKey = this.freshCacheKey(accountNumber);
+    const cached = await this.cacheService.get<PartnerAccountStatusSnapshot>(freshKey);
+    if (cached) {
+      return cached;
+    }
+
+    try {
+      const snapshot = await this.fetchPartnerAccountStatusFromProvider(accountNumber);
+      await Promise.all([
+        this.cacheService.set(freshKey, snapshot, FRESH_TTL_SEC),
+        this.cacheService.set(this.staleCacheKey(accountNumber), snapshot, STALE_TTL_SEC),
+      ]);
+      return snapshot;
+    } catch (error) {
+      const stale = await this.cacheService.get<PartnerAccountStatusSnapshot>(this.staleCacheKey(accountNumber));
+      if (stale) {
+        this.logger.warn(
+          `Using stale partner KYC status for ${accountNumber}: ${(error as Error).message}`,
+        );
+        return stale;
+      }
+      throw error;
+    }
+  }
+
+  private async fetchPartnerAccountStatusFromProvider(
+    accountNumber: string,
+  ): Promise<PartnerAccountStatusSnapshot> {
     const res = await this.providerService.getPartnerAccountKycStatus(accountNumber);
     const data = res.data;
     const resolvedAccountNumber = data?.accountNumber?.trim() || accountNumber;

@@ -5,7 +5,7 @@ import { UsersService } from './users.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { JwtService } from '@nestjs/jwt';
 import { EmailService } from './email.service.js';
-import { ProviderService } from '../provider/provider.service.js';
+import { BankDirectoryService } from '../bank-directory/bank-directory.service.js';
 import { CacheService } from '../cache/cache.service.js';
 import { CustomerKycService } from '../customer-kyc/customer-kyc.service.js';
 import { TierLimitService } from '../common/services/tier-limit.service.js';
@@ -43,7 +43,7 @@ describe('UsersService login lockout', () => {
         { provide: DatabaseService, useValue: db },
         { provide: JwtService, useValue: { sign: mockFn(() => 'token') } },
         { provide: EmailService, useValue: {} },
-        { provide: ProviderService, useValue: {} },
+        { provide: BankDirectoryService, useValue: { getBanks: mockFn(async () => []) } },
         { provide: CacheService, useValue: {} },
         { provide: CustomerKycService, useValue: {} },
         {

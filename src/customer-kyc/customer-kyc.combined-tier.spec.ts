@@ -112,6 +112,7 @@ describe('CustomerKycService.startCombinedTier', () => {
       emailService as any,
       cacheService as any,
       { evaluateForReferredUser: async () => undefined } as any,
+      {} as any,
     );
   });
 

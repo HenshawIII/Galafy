@@ -33,13 +33,23 @@ describe('ProviderAccountStatusService', () => {
   const providerService = {
     getPartnerAccountKycStatus: mockFn(),
   };
+  const cacheService = {
+    get: mockFn(async () => undefined),
+    set: mockFn(async () => undefined),
+  };
 
   let service: ProviderAccountStatusService;
 
   beforeEach(() => {
     databaseService.customer.findUnique = mockFn();
     providerService.getPartnerAccountKycStatus = mockFn();
-    service = new ProviderAccountStatusService(databaseService as never, providerService as never);
+    cacheService.get = mockFn(async () => undefined);
+    cacheService.set = mockFn(async () => undefined);
+    service = new ProviderAccountStatusService(
+      databaseService as never,
+      providerService as never,
+      cacheService as never,
+    );
   });
 
   it('assertProviderAllowsOutbound throws when provider account is INACTIVE', async () => {
@@ -72,6 +82,20 @@ describe('ProviderAccountStatusService', () => {
     }));
 
     await expect(service.assertProviderAllowsOutbound('customer-1')).resolves.toBeUndefined();
+  });
+
+  it('fetchPartnerAccountStatus returns cached snapshot without calling provider', async () => {
+    const snapshot = {
+      accountNumber: '0447131004',
+      accountName: 'ADA',
+      accountTier: 'Tier 1 Partnership Account',
+      accountStatus: 'ACTIVE' as const,
+      restrictionStatus: null,
+    };
+    cacheService.get = mockFn(async () => snapshot);
+    const result = await service.fetchPartnerAccountStatus('0447131004');
+    expect(result).toEqual(snapshot);
+    expect(providerService.getPartnerAccountKycStatus.calls.length).toBe(0);
   });
 
   it('assertProviderAllowsOutbound fail-opens when provider call fails', async () => {

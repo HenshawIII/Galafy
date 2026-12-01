@@ -21,8 +21,8 @@ import {
 } from './dto/create-user-dto.js';
 import { UserSettingsDto, UpdateUserSettingsDto } from './dto/user-settings.dto.js';
 import { SearchUserDto } from './dto/search-user.dto.js';
-import { ProviderService } from '../provider/provider.service.js';
 import { CustomerKycService } from '../customer-kyc/customer-kyc.service.js';
+import { BankDirectoryService } from '../bank-directory/bank-directory.service.js';
 import { CacheService } from '../cache/cache.service.js';
 import { TierLimitService } from '../common/services/tier-limit.service.js';
 import type { AccountLimitsSnapshot } from '../common/services/tier-limit.service.js';
@@ -57,8 +57,8 @@ export class UsersService {
     private readonly databaseService: DatabaseService,
     private readonly jwtService: JwtService,
     private readonly emailService: EmailService,
-    private readonly providerService: ProviderService,
     private readonly cacheService: CacheService,
+    private readonly bankDirectoryService: BankDirectoryService,
     private readonly customerKycService: CustomerKycService,
     private readonly tierLimitService: TierLimitService,
     private readonly adminNotificationService: AdminNotificationService,
@@ -858,38 +858,6 @@ export class UsersService {
           username: user.username,
         };
 
-    // Local KYC + partner account status from account-upgrade API (not on login — reduces provider calls).
-    let kycStatus: any = null;
-    try {
-      if (customer) {
-        kycStatus = await this.customerKycService.getCustomerKycStatusByUserId(userId, {
-          includePartnerAccountStatus: true,
-        });
-      } else {
-        // Implicit Tier_0 when user exists but no customer profile has been created yet.
-        kycStatus = {
-          customerId: null,
-          tier: KycTier.Tier_0,
-          providerTierCode: 0,
-          tier1FaceStatus: null,
-          tier1AccountStatus: null,
-          tier1Nuban: null,
-          tier1NubanName: null,
-          tier2TrackingId: null,
-          tier2AddressVerificationStatus: null,
-          tier2UpgradeStatus: null,
-          tier3UpgradeStatus: null,
-          hasNin: false,
-          hasBvn: false,
-          hasAddressVerification: false,
-        };
-      }
-    } catch (error: any) {
-      // Log error but don't fail the request - KYC status will be null
-      console.error(`Failed to fetch KYC status for user ${userId}:`, error.message);
-    }
-
-    // Get user settings, create defaults if they don't exist
     let settings: UserSettingsDto | null = null;
     if (user.settings) {
       settings = {
@@ -903,7 +871,6 @@ export class UsersService {
         newFollowerAlerts: user.settings.newFollowerAlerts,
       };
     } else {
-      // Create default settings if they don't exist
       const defaultSettings = await this.databaseService.userSettings.create({
         data: {
           userId: user.id,
@@ -929,52 +896,36 @@ export class UsersService {
       };
     }
 
-    // Get banks list and enrich bank accounts with bank names
-    let bankAccounts = customer?.bankAccounts || [];
-    try {
-      const banksList = await this.getBanksList();
-
-      if (banksList && banksList.length > 0) {
-        // Helper function to normalize bank codes for comparison (remove leading zeros)
-        const normalizeBankCode = (code: string | number | null | undefined): string => {
-          if (code === null || code === undefined) return '';
-          return String(code).trim().replace(/^0+/, '') || '0';
-        };
-
-        // Enrich bank accounts with bankName using simple filter
-        bankAccounts = bankAccounts.map((account) => {
-          const accountCode = normalizeBankCode(account.bankCode);
-
-          // Filter banks list to find matching bank
-          const matchedBank = banksList.find((bank) => {
-            const bankCode = normalizeBankCode(bank.bankcode);
-            return bankCode === accountCode;
-          });
-
-          return {
-            ...account,
-            bankName: matchedBank ? matchedBank.bankname : null,
-          };
-        });
-      } else {
-        // If banks list is empty, set bankName to null for all accounts
-        bankAccounts = bankAccounts.map((account) => ({
-          ...account,
-          bankName: null,
-        }));
-      }
-    } catch (error: any) {
-      // If enrichment fails, return bank accounts without bankName (or with null)
-      // Log error but don't fail the request
-      console.error(`Failed to enrich bank accounts with bank names: ${error.message}`);
-      bankAccounts = bankAccounts.map((account) => ({
-        ...account,
-        bankName: null,
-      }));
-    }
-
     const isPinSet = !!user.payoutPin;
-    const accountLimits = await this.buildAccountLimitsForUser(customer?.id ?? null, isPinSet);
+    const implicitTier0Kyc = {
+      customerId: null,
+      tier: KycTier.Tier_0,
+      providerTierCode: 0,
+      tier1FaceStatus: null,
+      tier1AccountStatus: null,
+      tier1Nuban: null,
+      tier1NubanName: null,
+      tier2TrackingId: null,
+      tier2AddressVerificationStatus: null,
+      tier2UpgradeStatus: null,
+      tier3UpgradeStatus: null,
+      hasNin: false,
+      hasBvn: false,
+      hasAddressVerification: false,
+    };
+
+    const [kycStatus, accountLimits, bankAccounts] = await Promise.all([
+      customer
+        ? this.customerKycService
+            .getCustomerKycStatusByUserId(userId, { includePartnerAccountStatus: true })
+            .catch((error: any) => {
+              this.logger.error(`Failed to fetch KYC status for user ${userId}: ${error.message}`);
+              return null;
+            })
+        : Promise.resolve(implicitTier0Kyc),
+      this.buildAccountLimitsForUser(customer?.id ?? null, isPinSet),
+      this.enrichBankAccountsWithNames(customer?.bankAccounts || []),
+    ]);
 
     const primaryWallet = pickPrimaryWallet(customer?.wallets);
     const internalWalletStatus = resolveInternalWalletStatus(
@@ -1005,26 +956,37 @@ export class UsersService {
     return result;
   }
 
-  /**
-   * Get banks list with caching
-   * Caches the banks list for 1 hour to avoid calling provider on every request
-   */
-  private async getBanksList(): Promise<Array<{ bankcode: string; bankname: string }>> {
-    const cacheKey = 'banks-list';
-    const cached = await this.cacheService.get<Array<{ bankcode: string; bankname: string }>>(cacheKey);
-    if (cached) {
-      return cached;
+  private async enrichBankAccountsWithNames<T extends { bankCode?: string | number | null }>(
+    bankAccounts: T[],
+  ): Promise<Array<T & { bankName: string | null }>> {
+    if (bankAccounts.length === 0) {
+      return [];
     }
 
+    const withNullName = () => bankAccounts.map((account) => ({ ...account, bankName: null }));
+
     try {
-      const banks = await this.providerService.getBanks();
-      // Cache for 1 hour (3600 seconds)
-      await this.cacheService.set(cacheKey, banks, 3600);
-      return banks;
+      const banksList = await this.bankDirectoryService.getBanks();
+      if (!banksList.length) {
+        return withNullName();
+      }
+
+      const normalizeBankCode = (code: string | number | null | undefined): string => {
+        if (code === null || code === undefined) return '';
+        return String(code).trim().replace(/^0+/, '') || '0';
+      };
+
+      return bankAccounts.map((account) => {
+        const accountCode = normalizeBankCode(account.bankCode);
+        const matchedBank = banksList.find((bank) => normalizeBankCode(bank.bankcode) === accountCode);
+        return {
+          ...account,
+          bankName: matchedBank ? matchedBank.bankname : null,
+        };
+      });
     } catch (error: any) {
-      // Log error but return empty array - caller will handle gracefully
-      console.error(`Failed to fetch banks list: ${error.message}`);
-      return [];
+      this.logger.error(`Failed to enrich bank accounts with bank names: ${error.message}`);
+      return withNullName();
     }
   }
 

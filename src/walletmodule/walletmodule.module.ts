@@ -17,6 +17,7 @@ import { NipChargesService } from './services/nip-charges.service.js';
 import { AccountRestrictionNotifyModule } from '../common/account-restriction/account-restriction-notify.module.js';
 import { ProviderAccountStatusModule } from '../common/provider-account-status/provider-account-status.module.js';
 import { NotificationsModule } from '../notifications/notifications.module.js';
+import { BankDirectoryModule } from '../bank-directory/bank-directory.module.js';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { NotificationsModule } from '../notifications/notifications.module.js';
     AccountRestrictionNotifyModule,
     ProviderAccountStatusModule,
     NotificationsModule,
+    BankDirectoryModule,
   ],
   controllers: [WalletmoduleController],
   providers: [

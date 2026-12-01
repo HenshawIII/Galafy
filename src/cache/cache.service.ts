@@ -17,10 +17,14 @@ export class CacheService {
    * Set a value in cache
    * @param key Cache key
    * @param value Value to cache
-   * @param ttl Time to live in seconds (optional, uses default if not provided)
+   * @param ttlSeconds Time to live in seconds (converted to ms for cache-manager v7)
    */
-  async set(key: string, value: any, ttl?: number): Promise<void> {
-    await this.cacheManager.set(key, value, ttl);
+  async set(key: string, value: any, ttlSeconds?: number): Promise<void> {
+    if (ttlSeconds == null) {
+      await this.cacheManager.set(key, value);
+      return;
+    }
+    await this.cacheManager.set(key, value, ttlSeconds * 1000);
   }
 
   /**

@@ -38,7 +38,8 @@ config();
 
         return {
           store: () => store,
-          ttl: parseInt(process.env.REDIS_TTL || '3600'), // Default 1 hour
+          // REDIS_TTL is seconds; cache-manager v7 expects milliseconds.
+          ttl: parseInt(process.env.REDIS_TTL || '3600', 10) * 1000,
         };
       },
       isGlobal: true, // Make it available globally

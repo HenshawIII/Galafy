@@ -21,6 +21,7 @@ import {
   type KycFailureReason,
 } from '../common/utils/kyc-failure-compliance-email.util.js';
 import { ReferralQualificationService } from '../referrals/referral-qualification.service.js';
+import { ProviderAccountStatusService } from '../common/provider-account-status/provider-account-status.service.js';
 
 @Injectable()
 export class CustomerKycService {
@@ -36,6 +37,7 @@ export class CustomerKycService {
     private readonly cacheService: CacheService,
     @Inject(forwardRef(() => ReferralQualificationService))
     private readonly referralQualificationService: ReferralQualificationService,
+    private readonly providerAccountStatusService: ProviderAccountStatusService,
   ) {}
 
   private triggerReferralQualification(userId: string) {
@@ -1298,24 +1300,34 @@ export class CustomerKycService {
 
     try {
       const accountNumber = resolvePartnershipAccountNumber(customer);
-      const res = await this.providerService.getPartnerAccountKycStatus(accountNumber);
-      const data = res.data;
-      if (!data) {
-        return base;
-      }
+      const snapshot = await this.providerAccountStatusService.fetchPartnerAccountStatus(accountNumber);
       return {
         ...base,
         partnerAccount: {
-          accountNumber: data.accountNumber?.trim() || accountNumber,
-          accountName: data.accountName?.trim() || null,
-          accountTier: data.accountTier?.trim() || null,
-          accountStatus: data.accountStatus?.trim() || null,
-          restrictionStatus: data.restrictionStatus?.trim() || null,
+          accountNumber: snapshot.accountNumber,
+          accountName: snapshot.accountName,
+          accountTier: snapshot.accountTier,
+          accountStatus: snapshot.accountStatus,
+          restrictionStatus: snapshot.restrictionStatus,
         },
       };
     } catch (error) {
       this.logger.warn(`Could not fetch partner account KYC status: ${(error as Error).message}`);
-      return base;
+      try {
+        const accountNumber = resolvePartnershipAccountNumber(customer);
+        return {
+          ...base,
+          partnerAccount: {
+            accountNumber,
+            accountName: customer.tier1NubanName?.trim() || null,
+            accountTier: null,
+            accountStatus: null,
+            restrictionStatus: null,
+          },
+        };
+      } catch {
+        return base;
+      }
     }
   }
 

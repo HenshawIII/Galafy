@@ -51,6 +51,7 @@ import { AdminNotificationService } from '../admin/admin-notification.service.js
 import { MixpanelService } from '../analytics/mixpanel.service.js';
 import { MixpanelEvent } from '../analytics/mixpanel.events.js';
 import { toAmountNumber } from '../analytics/mixpanel.amount.js';
+import { BankDirectoryService } from '../bank-directory/bank-directory.service.js';
 
 const DEFAULT_PROVIDER_BANK_CODE = '035';
 const DEFAULT_PROVIDER_BANK_NAME = 'WEMA BANK';
@@ -75,6 +76,7 @@ export class WalletmoduleService {
     private readonly notificationsService: NotificationsService,
     private readonly adminNotificationService: AdminNotificationService,
     private readonly mixpanel: MixpanelService,
+    private readonly bankDirectoryService: BankDirectoryService,
   ) {}
 
   async getNipCharges() {
@@ -505,7 +507,7 @@ export class WalletmoduleService {
     // Resolve destination bank name (provider ProcessClientTransfer requires bankName).
     let destinationBankName = 'Unknown';
     try {
-      const banks = await this.providerService.getBanks();
+      const banks = await this.bankDirectoryService.getBanks();
       destinationBankName = banks.find((b) => b.bankcode === initiateDto.bankCode)?.bankname ?? 'Unknown';
     } catch (error: any) {
       this.logger.warn(`Failed to resolve destination bank name: ${error.message}. Proceeding as 'Unknown'.`);
