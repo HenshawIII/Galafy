@@ -19,7 +19,11 @@ import {
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { Public } from '../auth/public.decorator.js';
 import { ReferralsService } from './referrals.service.js';
-import { ApplyReferralDto, ValidateReferralQueryDto } from './dto/referral.dto.js';
+import {
+  ApplyReferralDto,
+  ReferralHistoryQueryDto,
+  ValidateReferralQueryDto,
+} from './dto/referral.dto.js';
 
 @ApiTags('referrals')
 @Controller('users/referral')
@@ -38,10 +42,41 @@ export class ReferralsController {
     return this.referralsService.validateCode(query.code);
   }
 
+  @Get('points-rate')
+  @ApiOperation({ summary: 'Get points → Naira conversion rate for claim UX' })
+  @ApiResponse({ status: 200, description: 'Current points-to-Naira rate' })
+  async pointsRate() {
+    return this.referralsService.getPointsRate();
+  }
+
+  @Get('ledger')
+  @ApiOperation({ summary: 'Paginated referral points ledger for the current user' })
+  @ApiResponse({ status: 200, description: 'Ledger page' })
+  async ledger(
+    @Request() req: { user: { id: string } },
+    @Query(new ValidationPipe({ transform: true })) query: ReferralHistoryQueryDto,
+  ) {
+    return this.referralsService.getLedger(req.user.id, query.page ?? 1, query.limit ?? 20);
+  }
+
+  @Get('redemptions')
+  @ApiOperation({ summary: 'Paginated referral claim / redemption history' })
+  @ApiResponse({ status: 200, description: 'Redemptions page' })
+  async redemptions(
+    @Request() req: { user: { id: string } },
+    @Query(new ValidationPipe({ transform: true })) query: ReferralHistoryQueryDto,
+  ) {
+    return this.referralsService.getMyRedemptions(
+      req.user.id,
+      query.page ?? 1,
+      query.limit ?? 20,
+    );
+  }
+
   @Get()
   @ApiOperation({
     summary:
-      'Get my referral code, earned balance, who referred me, and users who used my code',
+      'Get my referral code, earned balance, campaign progress, who referred me, and users who used my code',
   })
   @ApiResponse({
     status: 200,

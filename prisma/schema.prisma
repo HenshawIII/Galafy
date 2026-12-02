@@ -364,6 +364,8 @@ model ReferralRedemption {
   payoutBankName      String?
   payoutAccountLast4  String?
   payoutAccountName   String?
+  /// Provider transfer reference for org→user wallet payout (ProcessClientTransfer)
+  payoutReference     String? @unique
 
   reviewedByAdminId String?
   reviewedByAdmin   Admin?    @relation("ReferralRedemptionReviewer", fields: [reviewedByAdminId], references: [id], onDelete: SetNull)

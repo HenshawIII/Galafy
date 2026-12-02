@@ -136,4 +136,42 @@ describe('ReferralQualificationService.isQualified', () => {
       }),
     ).resolves.toBe(false);
   });
+
+  it('getQualificationProgress reports KYC and deposit flags', async () => {
+    const { service } = makeService({
+      tier: KycTier.Tier_0,
+      depositTotal: new Decimal(2_000),
+    });
+    const progress = await service.getQualificationProgress('u1', {
+      ...baseCampaign,
+      requireKyc: true,
+      minKycTier: KycTier.Tier_1,
+      requireMinDeposit: true,
+      minDepositAmount: new Decimal(5_000),
+    });
+    expect(progress.kycMet).toBe(false);
+    expect(progress.currentTier).toBe(KycTier.Tier_0);
+    expect(progress.requiredTier).toBe(KycTier.Tier_1);
+    expect(progress.depositTotal).toBe('2000.00');
+    expect(progress.depositRequired).toBe('5000.00');
+    expect(progress.depositMet).toBe(false);
+    expect(progress.qualified).toBe(false);
+  });
+
+  it('getQualificationProgress marks qualified when criteria met', async () => {
+    const { service } = makeService({
+      tier: KycTier.Tier_2,
+      depositTotal: new Decimal(10_000),
+    });
+    const progress = await service.getQualificationProgress('u1', {
+      ...baseCampaign,
+      requireKyc: true,
+      minKycTier: KycTier.Tier_1,
+      requireMinDeposit: true,
+      minDepositAmount: new Decimal(5_000),
+    });
+    expect(progress.kycMet).toBe(true);
+    expect(progress.depositMet).toBe(true);
+    expect(progress.qualified).toBe(true);
+  });
 });

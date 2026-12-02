@@ -18,6 +18,7 @@ import {
   TransactionStatus,
   TransactionType,
   SprayStatus,
+  ReferralRedemptionStatus,
 } from '../../generated/prisma/enums.js';
 import { Prisma } from '@prisma/client';
 import { InflowCreditService } from '../common/inflow-credit/inflow-credit.service.js';
@@ -434,13 +435,16 @@ export class ProviderTxnCallbackService {
             });
 
             const isPayoutRefundCredit = txnDebitMeta?.payoutRefundCredit === true;
+            const isReferralRedemptionPayout = txnDebitMeta?.referralRedemptionPayout === true;
             const isSprayCredit =
               txnDebitMeta?.eventSpray === true || txnDebitMeta?.walletToWalletSpray === true;
-            const creditType = isPayoutRefundCredit
-              ? TransactionType.PAYOUT
-              : isSprayCredit
-                ? TransactionType.SPRAY
-                : TransactionType.INFLOW;
+            const creditType = isReferralRedemptionPayout
+              ? TransactionType.ADJUSTMENT
+              : isPayoutRefundCredit
+                ? TransactionType.PAYOUT
+                : isSprayCredit
+                  ? TransactionType.SPRAY
+                  : TransactionType.INFLOW;
 
             if (!creditTxn) {
               await tx.transaction.create({
@@ -460,6 +464,15 @@ export class ProviderTxnCallbackService {
                       platformTransactionReference,
                       transactionStan: data?.transactionStan ?? null,
                     },
+                    ...(isReferralRedemptionPayout
+                      ? {
+                          referralRedemptionPayout: true,
+                          redemptionId:
+                            typeof txnDebitMeta?.redemptionId === 'string'
+                              ? txnDebitMeta.redemptionId
+                              : null,
+                        }
+                      : {}),
                     ...(isPayoutRefundCredit
                       ? {
                           payoutRefundCredit: true,
@@ -486,6 +499,49 @@ export class ProviderTxnCallbackService {
               this.logger.log(
                 `Transaction callback success branch: mirror credit created creditRef=${this.mask(creditRef)} sourceTxRef=${this.mask(transactionReference)}`,
               );
+            }
+
+            if (isReferralRedemptionPayout) {
+              const redemptionId =
+                typeof txnDebitMeta?.redemptionId === 'string' ? txnDebitMeta.redemptionId : null;
+              if (redemptionId) {
+                const redemption = await tx.referralRedemption.findUnique({
+                  where: { id: redemptionId },
+                  select: {
+                    id: true,
+                    userId: true,
+                    points: true,
+                    status: true,
+                    payoutReference: true,
+                  },
+                });
+                if (
+                  redemption &&
+                  redemption.status === ReferralRedemptionStatus.APPROVED &&
+                  (!redemption.payoutReference ||
+                    redemption.payoutReference === transactionReference)
+                ) {
+                  await tx.referralRedemption.update({
+                    where: { id: redemption.id },
+                    data: { status: ReferralRedemptionStatus.COMPLETED },
+                  });
+                  const bal = await tx.referralPointsBalance.findUnique({
+                    where: { userId: redemption.userId },
+                    select: { lifetimeRedeemed: true },
+                  });
+                  if (bal) {
+                    await tx.referralPointsBalance.update({
+                      where: { userId: redemption.userId },
+                      data: {
+                        lifetimeRedeemed: bal.lifetimeRedeemed.plus(redemption.points),
+                      },
+                    });
+                  }
+                  this.logger.log(
+                    `Referral redemption payout settled redemption=${redemption.id} txRef=${this.mask(transactionReference)}`,
+                  );
+                }
+              }
             }
 
             if (txnDebitMeta?.eventSpray === true && txnDebitMeta?.sprayCompletion) {

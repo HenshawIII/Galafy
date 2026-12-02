@@ -9,6 +9,9 @@ import { DatabaseService } from '../database/database.service.js';
 import {
   ReferralActivityActorType,
   ReferralRedemptionStatus,
+  TransactionDirection,
+  TransactionStatus,
+  TransactionType,
 } from '../../generated/prisma/enums.js';
 import { ConfigService } from '../config/config.service.js';
 import {
@@ -17,6 +20,9 @@ import {
   REFERRAL_POINTS_TO_NAIRA_KEY,
 } from './referral.constants.js';
 import { ReferralCampaignService } from './referral-campaign.service.js';
+import { OrganizationWalletService } from '../common/services/organization-wallet.service.js';
+import { ProviderService } from '../provider/provider.service.js';
+import { buildUniqueProviderRef } from '../common/utils/provider-transaction-reference.util.js';
 
 @Injectable()
 export class ReferralRedemptionService {
@@ -26,6 +32,8 @@ export class ReferralRedemptionService {
     private readonly databaseService: DatabaseService,
     private readonly configService: ConfigService,
     private readonly campaignService: ReferralCampaignService,
+    private readonly organizationWalletService: OrganizationWalletService,
+    private readonly providerService: ProviderService,
   ) {}
 
   async getPointsRate(): Promise<number> {
@@ -42,6 +50,90 @@ export class ReferralRedemptionService {
       select: { balance: true },
     });
     return row?.balance ?? new Decimal(0);
+  }
+
+  async listUserLedger(userId: string, page = 1, limit = 20) {
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.min(50, Math.max(1, limit));
+    const where = { userId };
+
+    const [items, total] = await Promise.all([
+      this.databaseService.referralPointsLedger.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+        select: {
+          id: true,
+          delta: true,
+          reason: true,
+          balanceAfter: true,
+          referralId: true,
+          redemptionId: true,
+          createdAt: true,
+        },
+      }),
+      this.databaseService.referralPointsLedger.count({ where }),
+    ]);
+
+    return {
+      entries: items.map((row) => ({
+        id: row.id,
+        delta: row.delta.toString(),
+        reason: row.reason,
+        balanceAfter: row.balanceAfter.toString(),
+        referralId: row.referralId,
+        redemptionId: row.redemptionId,
+        createdAt: row.createdAt.toISOString(),
+      })),
+      total,
+      page: safePage,
+      limit: safeLimit,
+      totalPages: Math.ceil(total / safeLimit) || 1,
+    };
+  }
+
+  async listUserRedemptions(userId: string, page = 1, limit = 20) {
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.min(50, Math.max(1, limit));
+    const where = { userId };
+
+    const [items, total] = await Promise.all([
+      this.databaseService.referralRedemption.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+        select: {
+          id: true,
+          points: true,
+          nairaAmount: true,
+          status: true,
+          rejectReason: true,
+          payoutReference: true,
+          createdAt: true,
+          reviewedAt: true,
+        },
+      }),
+      this.databaseService.referralRedemption.count({ where }),
+    ]);
+
+    return {
+      redemptions: items.map((r) => ({
+        id: r.id,
+        points: r.points.toString(),
+        nairaAmount: r.nairaAmount.toString(),
+        status: r.status,
+        rejectReason: r.rejectReason,
+        payoutReference: r.payoutReference,
+        createdAt: r.createdAt.toISOString(),
+        reviewedAt: r.reviewedAt?.toISOString() ?? null,
+      })),
+      total,
+      page: safePage,
+      limit: safeLimit,
+      totalPages: Math.ceil(total / safeLimit) || 1,
+    };
   }
 
   async createClaim(userId: string, points?: number) {
@@ -209,6 +301,21 @@ export class ReferralRedemptionService {
       where: { referrerId: r.userId, status: 'COMPLETED' },
     });
 
+    let payoutTxnStatus: string | null = null;
+    if (r.payoutReference) {
+      const payoutTxn = await this.databaseService.transaction.findUnique({
+        where: { reference: r.payoutReference },
+        select: { status: true },
+      });
+      payoutTxnStatus = payoutTxn?.status ?? null;
+    }
+
+    const payoutInFlight = r.status === ReferralRedemptionStatus.APPROVED;
+    const payoutCompleted = r.status === ReferralRedemptionStatus.COMPLETED;
+    const canRetryPayout =
+      r.status === ReferralRedemptionStatus.APPROVED &&
+      (payoutTxnStatus == null || payoutTxnStatus === TransactionStatus.FAILED);
+
     return {
       id: r.id,
       status: r.status,
@@ -217,6 +324,9 @@ export class ReferralRedemptionService {
       payoutBankName: r.payoutBankName,
       payoutAccountLast4: r.payoutAccountLast4,
       payoutAccountName: r.payoutAccountName,
+      payoutReference: r.payoutReference,
+      payoutTxnStatus,
+      canRetryPayout,
       rejectReason: r.rejectReason,
       reviewedAt: r.reviewedAt?.toISOString() ?? null,
       reviewedBy: r.reviewedByAdmin?.email ?? null,
@@ -248,18 +358,38 @@ export class ReferralRedemptionService {
           label:
             r.status === ReferralRedemptionStatus.REJECTED
               ? 'Rejected'
-              : r.status === ReferralRedemptionStatus.COMPLETED ||
-                  r.status === ReferralRedemptionStatus.APPROVED
-                ? 'Approved'
+              : payoutInFlight || payoutCompleted
+                ? 'Approved — payout in flight'
                 : 'Waiting for Admin Review',
           at: r.reviewedAt?.toISOString() ?? null,
           state:
             r.status === ReferralRedemptionStatus.PENDING_REVIEW
               ? 'current'
-              : 'done',
+              : payoutInFlight
+                ? 'current'
+                : 'done',
+        },
+        {
+          label: 'Wallet credited',
+          at: payoutCompleted ? (r.updatedAt?.toISOString() ?? r.reviewedAt?.toISOString() ?? null) : null,
+          state: payoutCompleted ? 'done' : 'pending',
         },
       ],
     };
+  }
+
+  private async canRetryPayout(redemption: {
+    status: ReferralRedemptionStatus;
+    payoutReference: string | null;
+  }): Promise<boolean> {
+    if (redemption.status !== ReferralRedemptionStatus.APPROVED) return false;
+    if (!redemption.payoutReference) return true;
+    const txn = await this.databaseService.transaction.findUnique({
+      where: { reference: redemption.payoutReference },
+      select: { status: true },
+    });
+    if (!txn) return true;
+    return txn.status === TransactionStatus.FAILED;
   }
 
   async approve(redemptionId: string, adminId: string) {
@@ -267,47 +397,165 @@ export class ReferralRedemptionService {
       where: { id: redemptionId },
     });
     if (!existing) throw new NotFoundException(REFERRAL_ERRORS.REDEMPTION_NOT_FOUND);
-    if (existing.status !== ReferralRedemptionStatus.PENDING_REVIEW) {
-      throw new BadRequestException(REFERRAL_ERRORS.REDEMPTION_NOT_PENDING);
+
+    const isFirstApprove = existing.status === ReferralRedemptionStatus.PENDING_REVIEW;
+    const isRetry = await this.canRetryPayout(existing);
+    if (!isFirstApprove && !isRetry) {
+      throw new BadRequestException(REFERRAL_ERRORS.REDEMPTION_NOT_ACTIONABLE);
     }
 
-    const updated = await this.databaseService.$transaction(async (tx) => {
-      const bal = await tx.referralPointsBalance.findUnique({
-        where: { userId: existing.userId },
-      });
-      if (bal) {
-        await tx.referralPointsBalance.update({
-          where: { userId: existing.userId },
-          data: {
-            lifetimeRedeemed: bal.lifetimeRedeemed.plus(existing.points),
+    const orgWallet = await this.organizationWalletService.getAdminWalletRecord();
+    if (!orgWallet?.virtualAccountNumber) {
+      throw new BadRequestException(REFERRAL_ERRORS.PAYOUT_ORG_WALLET_MISSING);
+    }
+
+    const customer = await this.databaseService.customer.findUnique({
+      where: { userId: existing.userId },
+      select: {
+        firstName: true,
+        lastName: true,
+        wallets: {
+          where: { isDefault: true },
+          take: 1,
+          select: {
+            id: true,
+            currencyId: true,
+            virtualAccountNumber: true,
+            virtualBankCode: true,
+            virtualBankName: true,
           },
-        });
-      }
+        },
+      },
+    });
+
+    let userWallet = customer?.wallets[0] ?? null;
+    if (!userWallet) {
+      userWallet = await this.databaseService.wallet.findFirst({
+        where: { customer: { userId: existing.userId } },
+        select: {
+          id: true,
+          currencyId: true,
+          virtualAccountNumber: true,
+          virtualBankCode: true,
+          virtualBankName: true,
+        },
+      });
+    }
+
+    if (!userWallet?.virtualAccountNumber || !userWallet.virtualBankCode) {
+      throw new BadRequestException(REFERRAL_ERRORS.PAYOUT_USER_WALLET_MISSING);
+    }
+
+    const adminOrgSecurity = process.env.ADMIN_DEBIT_WALLET_SECURITY_INFO?.trim();
+    if (!adminOrgSecurity) {
+      throw new BadRequestException(REFERRAL_ERRORS.PAYOUT_SECURITY_MISSING);
+    }
+
+    const payoutRef = buildUniqueProviderRef('REFPAY');
+    const destName =
+      `${customer?.firstName ?? ''} ${customer?.lastName ?? ''}`.trim() || 'Customer';
+    const amount = existing.nairaAmount;
+
+    const updated = await this.databaseService.$transaction(async (tx) => {
+      await tx.transaction.create({
+        data: {
+          walletId: orgWallet.id,
+          type: TransactionType.ADJUSTMENT,
+          direction: TransactionDirection.DEBIT,
+          status: TransactionStatus.PENDING,
+          amount,
+          currencyId: orgWallet.currencyId,
+          reference: payoutRef,
+          destinationAccountNumber: userWallet!.virtualAccountNumber,
+          destinationAccountName: destName,
+          narration: `Referral redemption payout ${redemptionId}`,
+          groupReference: `REFPAY-GRP-${redemptionId}`,
+          metadata: {
+            referralRedemptionPayout: true,
+            redemptionId,
+            userWalletId: userWallet!.id,
+          },
+        },
+      });
 
       return tx.referralRedemption.update({
         where: { id: redemptionId },
         data: {
-          status: ReferralRedemptionStatus.COMPLETED,
+          status: ReferralRedemptionStatus.APPROVED,
           reviewedByAdminId: adminId,
           reviewedAt: new Date(),
+          payoutReference: payoutRef,
+          rejectReason: null,
         },
       });
     });
 
+    try {
+      await this.providerService.processClientTransfer({
+        securityInfo: adminOrgSecurity,
+        amount: amount.toNumber(),
+        destinationBankCode: userWallet.virtualBankCode,
+        destinationBankName: userWallet.virtualBankName?.trim() || 'Wallet',
+        destinationAccountNumber: userWallet.virtualAccountNumber,
+        destinationAccountName: destName,
+        sourceAccountNumber: orgWallet.virtualAccountNumber,
+        narration: `Referral payout ${redemptionId.slice(0, 8)}`,
+        transactionReference: payoutRef,
+        useCustomNarration: true,
+      });
+    } catch (err: any) {
+      this.logger.error(
+        `Referral payout initiate failed redemption=${redemptionId} ref=${payoutRef}: ${err?.message ?? err}`,
+      );
+      await this.databaseService.transaction
+        .update({
+          where: { reference: payoutRef },
+          data: {
+            status: TransactionStatus.FAILED,
+            providerStatus: 'FAILED',
+            providerCallbackReceivedAt: new Date(),
+          },
+        })
+        .catch((e) =>
+          this.logger.error(`Failed to mark referral payout txn failed: ${e.message}`),
+        );
+
+      if (isFirstApprove) {
+        await this.databaseService.referralRedemption
+          .update({
+            where: { id: redemptionId },
+            data: {
+              status: ReferralRedemptionStatus.PENDING_REVIEW,
+              reviewedByAdminId: null,
+              reviewedAt: null,
+              payoutReference: null,
+            },
+          })
+          .catch((e) =>
+            this.logger.error(`Failed to revert redemption after payout init error: ${e.message}`),
+          );
+      }
+
+      throw new BadRequestException(REFERRAL_ERRORS.PAYOUT_INIT_FAILED);
+    }
+
     await this.databaseService.adminActionLog.create({
       data: {
         adminId,
-        actionType: 'REFERRAL_REDEMPTION_APPROVED',
+        actionType: isRetry
+          ? 'REFERRAL_REDEMPTION_PAYOUT_RETRY'
+          : 'REFERRAL_REDEMPTION_APPROVED',
         targetType: 'REFERRAL_REDEMPTION',
         targetId: redemptionId,
         details: {
           points: existing.points.toString(),
           nairaAmount: existing.nairaAmount.toString(),
+          payoutReference: payoutRef,
+          status: ReferralRedemptionStatus.APPROVED,
         },
       },
     });
 
-    // Attach to most recent campaign activity if user has campaign referrals
     const lastReferral = await this.databaseService.referral.findFirst({
       where: { referrerId: existing.userId, campaignId: { not: null } },
       orderBy: { createdAt: 'desc' },
@@ -318,8 +566,8 @@ export class ReferralRedemptionService {
         lastReferral.campaignId,
         ReferralActivityActorType.ADMIN,
         adminId,
-        'REDEMPTION_APPROVED',
-        { redemptionId },
+        isRetry ? 'REDEMPTION_PAYOUT_RETRY' : 'REDEMPTION_APPROVED',
+        { redemptionId, payoutReference: payoutRef },
       );
     }
 
@@ -331,11 +579,45 @@ export class ReferralRedemptionService {
       where: { id: redemptionId },
     });
     if (!existing) throw new NotFoundException(REFERRAL_ERRORS.REDEMPTION_NOT_FOUND);
-    if (existing.status !== ReferralRedemptionStatus.PENDING_REVIEW) {
-      throw new BadRequestException(REFERRAL_ERRORS.REDEMPTION_NOT_PENDING);
+    if (
+      existing.status !== ReferralRedemptionStatus.PENDING_REVIEW &&
+      existing.status !== ReferralRedemptionStatus.APPROVED
+    ) {
+      throw new BadRequestException(REFERRAL_ERRORS.REDEMPTION_CANNOT_REJECT);
+    }
+
+    if (existing.status === ReferralRedemptionStatus.APPROVED && existing.payoutReference) {
+      const txn = await this.databaseService.transaction.findUnique({
+        where: { reference: existing.payoutReference },
+        select: { status: true },
+      });
+      if (txn?.status === TransactionStatus.SUCCESS) {
+        throw new BadRequestException(REFERRAL_ERRORS.REDEMPTION_CANNOT_REJECT);
+      }
+      if (txn?.status === TransactionStatus.PENDING) {
+        throw new BadRequestException(
+          'Payout transfer is still pending at the provider; wait for settlement or failure before rejecting',
+        );
+      }
     }
 
     const updated = await this.databaseService.$transaction(async (tx) => {
+      if (existing.payoutReference) {
+        const txn = await tx.transaction.findUnique({
+          where: { reference: existing.payoutReference },
+          select: { status: true },
+        });
+        if (txn && txn.status !== TransactionStatus.SUCCESS) {
+          await tx.transaction.update({
+            where: { reference: existing.payoutReference },
+            data: {
+              status: TransactionStatus.FAILED,
+              providerStatus: 'CANCELLED_ON_REJECT',
+            },
+          });
+        }
+      }
+
       const bal = await tx.referralPointsBalance.findUnique({
         where: { userId: existing.userId },
       });

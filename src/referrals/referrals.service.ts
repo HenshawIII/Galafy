@@ -185,7 +185,11 @@ export class ReferralsService {
 
   async getReferralSummary(userId: string) {
     const referralCode = await this.ensureUserReferralCode(userId);
-    const balance = await this.redemptionService.getBalance(userId);
+    const [balance, pointsToNairaRate, activeCampaign] = await Promise.all([
+      this.redemptionService.getBalance(userId),
+      this.redemptionService.getPointsRate(),
+      this.campaignService.findActiveCampaignForAttribution(),
+    ]);
 
     const [received, given] = await Promise.all([
       this.databaseService.referral.findUnique({
@@ -193,6 +197,17 @@ export class ReferralsService {
         select: {
           createdAt: true,
           status: true,
+          campaign: {
+            select: {
+              id: true,
+              name: true,
+              requireKyc: true,
+              minKycTier: true,
+              requireMinDeposit: true,
+              minDepositAmount: true,
+              status: true,
+            },
+          },
           referrer: {
             select: {
               id: true,
@@ -222,9 +237,35 @@ export class ReferralsService {
       }),
     ]);
 
+    let qualificationProgress: Awaited<
+      ReturnType<ReferralQualificationService['getQualificationProgress']>
+    > | null = null;
+    if (received?.status === ReferralStatus.PENDING && received.campaign) {
+      qualificationProgress = await this.qualificationService.getQualificationProgress(
+        userId,
+        received.campaign,
+      );
+    }
+
     return {
       referralCode,
       referralBalance: balance.toFixed(2),
+      pointsToNairaRate,
+      activeCampaign: activeCampaign
+        ? {
+            id: activeCampaign.id,
+            name: activeCampaign.name,
+            description: activeCampaign.description,
+            rewardType: activeCampaign.rewardType,
+            referrerReward: activeCampaign.referrerReward.toString(),
+            refereeReward: activeCampaign.refereeReward?.toString() ?? null,
+            requireKyc: activeCampaign.requireKyc,
+            minKycTier: activeCampaign.minKycTier,
+            requireMinDeposit: activeCampaign.requireMinDeposit,
+            minDepositAmount: activeCampaign.minDepositAmount?.toString() ?? null,
+            endDate: activeCampaign.endDate?.toISOString() ?? null,
+          }
+        : null,
       referredBy: received
         ? {
             id: received.referrer.id,
@@ -235,6 +276,7 @@ export class ReferralsService {
             status: received.status,
           }
         : null,
+      qualificationProgress,
       referrals: given.map((row) => ({
         id: row.referredUser.id,
         username: row.referredUser.username,
@@ -245,6 +287,19 @@ export class ReferralsService {
         pointsAwarded: row.referrerRewardAmount?.toString() ?? null,
       })),
     };
+  }
+
+  async getPointsRate() {
+    const pointsToNairaRate = await this.redemptionService.getPointsRate();
+    return { pointsToNairaRate };
+  }
+
+  async getLedger(userId: string, page = 1, limit = 20) {
+    return this.redemptionService.listUserLedger(userId, page, limit);
+  }
+
+  async getMyRedemptions(userId: string, page = 1, limit = 20) {
+    return this.redemptionService.listUserRedemptions(userId, page, limit);
   }
 
   async claimReferralBalance(userId: string) {

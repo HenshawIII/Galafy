@@ -10,6 +10,16 @@ export const REFERRAL_ERRORS = {
   NOTHING_TO_CLAIM: 'No referral points available to claim',
   REDEMPTION_NOT_FOUND: 'Redemption request not found',
   REDEMPTION_NOT_PENDING: 'Redemption is not pending review',
+  REDEMPTION_NOT_ACTIONABLE:
+    'Redemption cannot be approved in its current status (payout may already be in flight or completed)',
+  REDEMPTION_CANNOT_REJECT: 'Redemption cannot be rejected in its current status',
+  PAYOUT_ORG_WALLET_MISSING:
+    'Organization wallet is not configured in the ledger; cannot initiate referral payout',
+  PAYOUT_USER_WALLET_MISSING:
+    'User wallet virtual account is missing; cannot initiate referral payout',
+  PAYOUT_SECURITY_MISSING:
+    'ADMIN_DEBIT_WALLET_SECURITY_INFO is not set; cannot initiate referral payout',
+  PAYOUT_INIT_FAILED: 'Failed to initiate referral payout transfer',
   CAMPAIGN_NOT_FOUND: 'Referral campaign not found',
   INVALID_QUALIFICATION: 'Enable at least one qualification criterion or leave both off for join-only tracking',
 };

@@ -41,6 +41,51 @@ export class ReferralQualificationService {
     return new Decimal(agg._sum.amount ?? 0);
   }
 
+  async getQualificationProgress(
+    referredUserId: string,
+    campaign: {
+      requireKyc: boolean;
+      minKycTier: KycTier | null;
+      requireMinDeposit: boolean;
+      minDepositAmount: Decimal | null;
+      status: ReferralCampaignStatus;
+    },
+  ) {
+    const requiredTier = campaign.requireKyc
+      ? (campaign.minKycTier ?? KycTier.Tier_1)
+      : null;
+    const customer = await this.databaseService.customer.findUnique({
+      where: { userId: referredUserId },
+      select: { tier: true },
+    });
+    const currentTier = customer?.tier ?? KycTier.Tier_0;
+    const kycMet =
+      !campaign.requireKyc ||
+      (requiredTier != null && this.tierMeets(currentTier, requiredTier));
+
+    const depositRequired = campaign.requireMinDeposit
+      ? (campaign.minDepositAmount ?? new Decimal(0))
+      : null;
+    const depositTotal = campaign.requireMinDeposit
+      ? await this.getSuccessfulDepositTotal(referredUserId)
+      : new Decimal(0);
+    const depositMet =
+      !campaign.requireMinDeposit ||
+      (depositRequired != null && depositTotal.gte(depositRequired));
+
+    const qualified = await this.isQualified(referredUserId, campaign);
+
+    return {
+      kycMet,
+      currentTier,
+      requiredTier,
+      depositTotal: depositTotal.toFixed(2),
+      depositRequired: depositRequired?.toFixed(2) ?? null,
+      depositMet,
+      qualified,
+    };
+  }
+
   async isQualified(
     referredUserId: string,
     campaign: {
