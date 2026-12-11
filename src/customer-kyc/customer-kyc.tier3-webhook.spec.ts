@@ -66,7 +66,7 @@ describe('CustomerKycService Tier 3 provider webhook helpers', () => {
       emailService as any,
       cacheService as any,
       { evaluateForReferredUser: async () => undefined } as any,
-      {} as any,
+      { invalidateCachedStatus: async () => undefined } as any,
     );
   });
 

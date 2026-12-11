@@ -36,6 +36,7 @@ describe('ProviderAccountStatusService', () => {
   const cacheService = {
     get: mockFn(async () => undefined),
     set: mockFn(async () => undefined),
+    del: mockFn(async () => undefined),
   };
 
   let service: ProviderAccountStatusService;
@@ -45,6 +46,7 @@ describe('ProviderAccountStatusService', () => {
     providerService.getPartnerAccountKycStatus = mockFn();
     cacheService.get = mockFn(async () => undefined);
     cacheService.set = mockFn(async () => undefined);
+    cacheService.del = mockFn(async () => undefined);
     service = new ProviderAccountStatusService(
       databaseService as never,
       providerService as never,

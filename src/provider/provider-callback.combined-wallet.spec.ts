@@ -34,7 +34,7 @@ describe('ProviderCallbackService account-creation wallet gate for combined KYC'
   };
   const mixpanel = { track: createMockFn(), identify: createMockFn() };
   const emailService = { sendKycFailureComplianceEmail: createMockFn() };
-  const customerKycService = {};
+  const customerKycService = { bustKycViewCache: createMockFn() };
 
   let service: ProviderCallbackService;
 
@@ -48,6 +48,7 @@ describe('ProviderCallbackService account-creation wallet gate for combined KYC'
       databaseService.wallet.create,
       mixpanel.track,
       mixpanel.identify,
+      customerKycService.bustKycViewCache,
     ]) {
       fn.calls.length = 0;
     }
@@ -56,6 +57,7 @@ describe('ProviderCallbackService account-creation wallet gate for combined KYC'
     databaseService.bvnVerification.upsert.mockResolvedValue({});
     databaseService.wallet.findFirst.mockResolvedValue(null);
     databaseService.wallet.create.mockResolvedValue({ id: 'wallet-1' });
+    customerKycService.bustKycViewCache.mockResolvedValue(undefined);
 
     service = new ProviderCallbackService(
       databaseService as any,

@@ -292,6 +292,8 @@ export class CustomerKycService {
       }
       this.mixpanel.identify(userId, { kyc_tier: 1 });
 
+      await this.bustKycViewCache(userId);
+
       return {
         success: true,
         correlationId,
@@ -326,6 +328,7 @@ export class CustomerKycService {
         error: err,
         correlationId,
       });
+      await this.bustKycViewCache(userId);
       throw err;
     }
   }
@@ -334,6 +337,17 @@ export class CustomerKycService {
     const s = accountNumber.trim();
     if (s.length <= 4) return '****';
     return `${'*'.repeat(Math.max(0, s.length - 4))}${s.slice(-4)}`;
+  }
+
+  /** Drop cached user-details / partner KYC snapshots after local tier or NUBAN changes. */
+  async bustKycViewCache(userId: string | null | undefined, accountNumber?: string | null): Promise<void> {
+    if (userId) {
+      await this.cacheService.invalidateUserCache(userId);
+    }
+    const nuban = accountNumber?.trim();
+    if (nuban) {
+      await this.providerAccountStatusService.invalidateCachedStatus(nuban);
+    }
   }
 
   private notifyComplianceOfKycFailure(params: {
@@ -629,6 +643,8 @@ export class CustomerKycService {
       this.mixpanel.track(userId, MixpanelEvent.KycTierUpgraded, { from_tier: 0, to_tier: 3 });
       this.mixpanel.identify(userId, { kyc_tier: 3 });
 
+      await this.bustKycViewCache(userId);
+
       void this.adminNotificationService.notifyTierUpgrade({
         customerId: customer.id,
         userId,
@@ -679,6 +695,7 @@ export class CustomerKycService {
         correlationId,
         addressFields: residentialAddress,
       });
+      await this.bustKycViewCache(userId);
       throw err;
     }
   }
@@ -818,6 +835,8 @@ export class CustomerKycService {
     this.mixpanel.track(userId, MixpanelEvent.KycTierUpgraded, { from_tier: 1, to_tier: 2 });
     this.mixpanel.identify(userId, { kyc_tier: 2 });
 
+    await this.bustKycViewCache(userId, accountNumber);
+
     return {
       tier: KycTier.Tier_2,
       tier2UpgradeStatus: Tier2UpgradeStatus.COMPLETED,
@@ -922,6 +941,8 @@ export class CustomerKycService {
     this.mixpanel.track(userId, MixpanelEvent.KycStarted, { tier: 3 });
     this.mixpanel.track(userId, MixpanelEvent.KycTierUpgraded, { from_tier: 2, to_tier: 3 });
     this.mixpanel.identify(userId, { kyc_tier: 3 });
+
+    await this.bustKycViewCache(userId, accountNumber);
 
     const user = await this.databaseService.user.findUnique({
       where: { id: userId },
@@ -1407,9 +1428,7 @@ export class CustomerKycService {
       },
     });
 
-    if (existing.userId) {
-      await this.cacheService.invalidateUserCache(existing.userId);
-    }
+    await this.bustKycViewCache(existing.userId, meta?.nuban);
 
     if (existing.user?.email) {
       const consumerBase =
@@ -1503,9 +1522,7 @@ export class CustomerKycService {
       },
     });
 
-    if (existing.userId) {
-      await this.cacheService.invalidateUserCache(existing.userId);
-    }
+    await this.bustKycViewCache(existing.userId, meta?.nuban);
 
     this.logger.log(
       `Tier 3 address verification FAILED via provider webhook customerId=${customerId} webhookEventId=${meta?.webhookEventId ?? 'n/a'} nuban=${meta?.nuban ?? 'n/a'}`,

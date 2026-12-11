@@ -30,6 +30,15 @@ export class ProviderAccountStatusService {
     return `provider:partner-kyc:${accountNumber}:stale`;
   }
 
+  async invalidateCachedStatus(accountNumber: string): Promise<void> {
+    const nuban = accountNumber.trim();
+    if (!nuban) return;
+    await Promise.all([
+      this.cacheService.del(this.freshCacheKey(nuban)),
+      this.cacheService.del(this.staleCacheKey(nuban)),
+    ]);
+  }
+
   async fetchPartnerAccountStatus(accountNumber: string): Promise<PartnerAccountStatusSnapshot> {
     const freshKey = this.freshCacheKey(accountNumber);
     const cached = await this.cacheService.get<PartnerAccountStatusSnapshot>(freshKey);

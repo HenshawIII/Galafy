@@ -75,6 +75,7 @@ describe('CustomerKycService.startCombinedTier', () => {
       adminNotificationService.notifyTierUpgrade,
       mixpanel.track,
       mixpanel.identify,
+      cacheService.invalidateUserCache,
     ]) {
       fn.calls.length = 0;
     }
@@ -112,7 +113,7 @@ describe('CustomerKycService.startCombinedTier', () => {
       emailService as any,
       cacheService as any,
       { evaluateForReferredUser: async () => undefined } as any,
-      {} as any,
+      { invalidateCachedStatus: async () => undefined } as any,
     );
   });
 
@@ -166,6 +167,7 @@ describe('CustomerKycService.startCombinedTier', () => {
       tier: KycTier.Tier_3,
       tier3UpgradeStatus: Tier3UpgradeStatus.PENDING,
     });
+    expect(cacheService.invalidateUserCache.calls[0]?.[0]).toBe('user-1');
   });
 
   it('resets to Tier_0 when provider call fails', async () => {

@@ -799,17 +799,11 @@ export class UsersService {
   }
 
   /**
-   * Get user details with customer information and KYC status
-   * Cached for 15 minutes
+   * Get user details with customer information and KYC status.
+   * Do not cache this payload: tier / kycStatus must reflect onboarding immediately.
+   * Banks and partner KYC snapshots stay on their own Redis keys.
    */
   async getUserDetails(userId: string) {
-    // Check cache first
-    const cacheKey = this.cacheService.getUserKey(userId, 'details');
-    const cached = await this.cacheService.get(cacheKey);
-    if (cached) {
-      return cached;
-    }
-
     // Find user with customer relation including wallets, bank accounts, settings, and utility bill submissions
     const user = await this.databaseService.user.findUnique({
       where: { id: userId },
@@ -949,9 +943,6 @@ export class UsersService {
       bankAccounts,
       settings,
     };
-
-    // Cache for 15 minutes (900 seconds)
-    await this.cacheService.set(cacheKey, result, 900);
 
     return result;
   }

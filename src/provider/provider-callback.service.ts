@@ -233,6 +233,7 @@ export class ProviderCallbackService {
     this.logger.log(
       `Account creation callback processed: customer=${customer.id} tier1AccountStatus=${tier1AccountStatus} nuban=${this.mask(nuban)}`,
     );
+    await this.customerKycService.bustKycViewCache(customer.userId, nuban);
 
     if (tier1AccountStatus === 'FAILED' && previousAccountStatus !== 'FAILED') {
       if (customer.tier === KycTier.Tier_2 || customer.tier === KycTier.Tier_3) {
